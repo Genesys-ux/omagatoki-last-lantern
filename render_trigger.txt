@@ -1,0 +1,1 @@
+trigger: Omagatoki 65s 1080x1920 24fps 30-runner cloud render v1 (south set extension + sunset cloud HDRI)

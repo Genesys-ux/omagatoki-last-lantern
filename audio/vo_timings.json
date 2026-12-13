@@ -1,0 +1,601 @@
+{
+  "title": "Omagatoki: The Last Lantern",
+  "fps": 24,
+  "total_frames": 1560,
+  "total_duration_s": 65.0,
+  "sample_rate_hz": 48000,
+  "total_vo_lines": 3,
+  "total_words": 29,
+  "lines": [
+    {
+      "shot_id": "SH01",
+      "speaker": "grandfather",
+      "voice": "en-US-BrianMultilingualNeural",
+      "mood": "warm, weathered, calm",
+      "text": "They call twilight tasogare—the hour you can no longer read a face.",
+      "word_count": 13,
+      "clip_file": "vo_01_grandfather_sh01.wav",
+      "shot_window_s": [
+        0.0,
+        4.5
+      ],
+      "start_s": 0.35,
+      "end_s": 4.2646,
+      "duration_s": 3.9146,
+      "start_f": 9,
+      "end_f": 103,
+      "reaction_pre_cue_f": 7,
+      "tempo_adjust": 1.0,
+      "words": [
+        {
+          "word": "They",
+          "start_s": 0.35,
+          "end_s": 0.4542,
+          "start_f": 9,
+          "end_f": 12,
+          "reaction_f": 7
+        },
+        {
+          "word": "call",
+          "start_s": 0.427,
+          "end_s": 0.7005,
+          "start_f": 11,
+          "end_f": 18,
+          "reaction_f": 9
+        },
+        {
+          "word": "twilight",
+          "start_s": 0.7135,
+          "end_s": 1.2603,
+          "start_f": 18,
+          "end_f": 31,
+          "reaction_f": 16
+        },
+        {
+          "word": "tasogare",
+          "start_s": 1.2734,
+          "end_s": 1.9635,
+          "start_f": 32,
+          "end_f": 48,
+          "reaction_f": 30
+        },
+        {
+          "word": "the",
+          "start_s": 1.9765,
+          "end_s": 2.0937,
+          "start_f": 48,
+          "end_f": 51,
+          "reaction_f": 46
+        },
+        {
+          "word": "hour",
+          "start_s": 2.1067,
+          "end_s": 2.5364,
+          "start_f": 52,
+          "end_f": 62,
+          "reaction_f": 50
+        },
+        {
+          "word": "you",
+          "start_s": 2.5494,
+          "end_s": 2.6927,
+          "start_f": 62,
+          "end_f": 66,
+          "reaction_f": 60
+        },
+        {
+          "word": "can",
+          "start_s": 2.7057,
+          "end_s": 2.8619,
+          "start_f": 66,
+          "end_f": 70,
+          "reaction_f": 64
+        },
+        {
+          "word": "no",
+          "start_s": 2.8749,
+          "end_s": 3.0312,
+          "start_f": 70,
+          "end_f": 74,
+          "reaction_f": 68
+        },
+        {
+          "word": "longer",
+          "start_s": 3.0442,
+          "end_s": 3.4348,
+          "start_f": 74,
+          "end_f": 83,
+          "reaction_f": 72
+        },
+        {
+          "word": "read",
+          "start_s": 3.4478,
+          "end_s": 3.6301,
+          "start_f": 84,
+          "end_f": 88,
+          "reaction_f": 82
+        },
+        {
+          "word": "a",
+          "start_s": 3.6432,
+          "end_s": 3.6952,
+          "start_f": 88,
+          "end_f": 90,
+          "reaction_f": 86
+        },
+        {
+          "word": "face",
+          "start_s": 3.7082,
+          "end_s": 4.2421,
+          "start_f": 90,
+          "end_f": 103,
+          "reaction_f": 88
+        }
+      ]
+    },
+    {
+      "shot_id": "SH03",
+      "speaker": "renji",
+      "voice": "en-US-AndrewMultilingualNeural",
+      "mood": "quiet resolve",
+      "text": "Not yet. Don't go dark yet.",
+      "word_count": 6,
+      "clip_file": "vo_02_renji_sh03.wav",
+      "shot_window_s": [
+        10.0,
+        15.0
+      ],
+      "start_s": 11.8,
+      "end_s": 13.7643,
+      "duration_s": 1.9643,
+      "start_f": 284,
+      "end_f": 331,
+      "reaction_pre_cue_f": 282,
+      "tempo_adjust": 1.0,
+      "words": [
+        {
+          "word": "Not",
+          "start_s": 11.8,
+          "end_s": 12.0105,
+          "start_f": 284,
+          "end_f": 289,
+          "reaction_f": 282
+        },
+        {
+          "word": "yet",
+          "start_s": 12.0041,
+          "end_s": 12.3594,
+          "start_f": 289,
+          "end_f": 298,
+          "reaction_f": 287
+        },
+        {
+          "word": "Don't",
+          "start_s": 12.7936,
+          "end_s": 12.9252,
+          "start_f": 308,
+          "end_f": 311,
+          "reaction_f": 306
+        },
+        {
+          "word": "go",
+          "start_s": 12.9384,
+          "end_s": 13.0568,
+          "start_f": 312,
+          "end_f": 314,
+          "reaction_f": 310
+        },
+        {
+          "word": "dark",
+          "start_s": 13.0568,
+          "end_s": 13.3857,
+          "start_f": 314,
+          "end_f": 322,
+          "reaction_f": 312
+        },
+        {
+          "word": "yet",
+          "start_s": 13.3857,
+          "end_s": 13.7015,
+          "start_f": 322,
+          "end_f": 330,
+          "reaction_f": 320
+        }
+      ]
+    },
+    {
+      "shot_id": "SH11",
+      "speaker": "grandfather",
+      "voice": "en-US-BrianMultilingualNeural",
+      "mood": "soft, smiling",
+      "text": "...yet the alley always remembers who still keeps its light.",
+      "word_count": 10,
+      "clip_file": "vo_03_grandfather_sh11.wav",
+      "shot_window_s": [
+        53.0,
+        60.0
+      ],
+      "start_s": 55.1,
+      "end_s": 58.7953,
+      "duration_s": 3.6953,
+      "start_f": 1323,
+      "end_f": 1412,
+      "reaction_pre_cue_f": 1321,
+      "tempo_adjust": 1.0,
+      "words": [
+        {
+          "word": "Yet",
+          "start_s": 55.1,
+          "end_s": 55.3699,
+          "start_f": 1323,
+          "end_f": 1330,
+          "reaction_f": 1321
+        },
+        {
+          "word": "the",
+          "start_s": 55.3444,
+          "end_s": 55.458,
+          "start_f": 1329,
+          "end_f": 1332,
+          "reaction_f": 1327
+        },
+        {
+          "word": "alley",
+          "start_s": 55.4722,
+          "end_s": 55.9836,
+          "start_f": 1332,
+          "end_f": 1345,
+          "reaction_f": 1330
+        },
+        {
+          "word": "always",
+          "start_s": 55.9978,
+          "end_s": 56.4807,
+          "start_f": 1345,
+          "end_f": 1357,
+          "reaction_f": 1343
+        },
+        {
+          "word": "remembers",
+          "start_s": 56.4949,
+          "end_s": 57.1484,
+          "start_f": 1357,
+          "end_f": 1373,
+          "reaction_f": 1355
+        },
+        {
+          "word": "who",
+          "start_s": 57.1626,
+          "end_s": 57.3188,
+          "start_f": 1373,
+          "end_f": 1377,
+          "reaction_f": 1371
+        },
+        {
+          "word": "still",
+          "start_s": 57.333,
+          "end_s": 57.7166,
+          "start_f": 1377,
+          "end_f": 1386,
+          "reaction_f": 1375
+        },
+        {
+          "word": "keeps",
+          "start_s": 57.7307,
+          "end_s": 58.1001,
+          "start_f": 1387,
+          "end_f": 1395,
+          "reaction_f": 1385
+        },
+        {
+          "word": "its",
+          "start_s": 58.1143,
+          "end_s": 58.3131,
+          "start_f": 1396,
+          "end_f": 1401,
+          "reaction_f": 1394
+        },
+        {
+          "word": "light",
+          "start_s": 58.3273,
+          "end_s": 58.7953,
+          "start_f": 1401,
+          "end_f": 1412,
+          "reaction_f": 1399
+        }
+      ]
+    }
+  ],
+  "words_flat": [
+    {
+      "shot_id": "SH01",
+      "speaker": "grandfather",
+      "word": "They",
+      "start_s": 0.35,
+      "end_s": 0.4542,
+      "start_f": 9,
+      "end_f": 12,
+      "reaction_f": 7
+    },
+    {
+      "shot_id": "SH01",
+      "speaker": "grandfather",
+      "word": "call",
+      "start_s": 0.427,
+      "end_s": 0.7005,
+      "start_f": 11,
+      "end_f": 18,
+      "reaction_f": 9
+    },
+    {
+      "shot_id": "SH01",
+      "speaker": "grandfather",
+      "word": "twilight",
+      "start_s": 0.7135,
+      "end_s": 1.2603,
+      "start_f": 18,
+      "end_f": 31,
+      "reaction_f": 16
+    },
+    {
+      "shot_id": "SH01",
+      "speaker": "grandfather",
+      "word": "tasogare",
+      "start_s": 1.2734,
+      "end_s": 1.9635,
+      "start_f": 32,
+      "end_f": 48,
+      "reaction_f": 30
+    },
+    {
+      "shot_id": "SH01",
+      "speaker": "grandfather",
+      "word": "the",
+      "start_s": 1.9765,
+      "end_s": 2.0937,
+      "start_f": 48,
+      "end_f": 51,
+      "reaction_f": 46
+    },
+    {
+      "shot_id": "SH01",
+      "speaker": "grandfather",
+      "word": "hour",
+      "start_s": 2.1067,
+      "end_s": 2.5364,
+      "start_f": 52,
+      "end_f": 62,
+      "reaction_f": 50
+    },
+    {
+      "shot_id": "SH01",
+      "speaker": "grandfather",
+      "word": "you",
+      "start_s": 2.5494,
+      "end_s": 2.6927,
+      "start_f": 62,
+      "end_f": 66,
+      "reaction_f": 60
+    },
+    {
+      "shot_id": "SH01",
+      "speaker": "grandfather",
+      "word": "can",
+      "start_s": 2.7057,
+      "end_s": 2.8619,
+      "start_f": 66,
+      "end_f": 70,
+      "reaction_f": 64
+    },
+    {
+      "shot_id": "SH01",
+      "speaker": "grandfather",
+      "word": "no",
+      "start_s": 2.8749,
+      "end_s": 3.0312,
+      "start_f": 70,
+      "end_f": 74,
+      "reaction_f": 68
+    },
+    {
+      "shot_id": "SH01",
+      "speaker": "grandfather",
+      "word": "longer",
+      "start_s": 3.0442,
+      "end_s": 3.4348,
+      "start_f": 74,
+      "end_f": 83,
+      "reaction_f": 72
+    },
+    {
+      "shot_id": "SH01",
+      "speaker": "grandfather",
+      "word": "read",
+      "start_s": 3.4478,
+      "end_s": 3.6301,
+      "start_f": 84,
+      "end_f": 88,
+      "reaction_f": 82
+    },
+    {
+      "shot_id": "SH01",
+      "speaker": "grandfather",
+      "word": "a",
+      "start_s": 3.6432,
+      "end_s": 3.6952,
+      "start_f": 88,
+      "end_f": 90,
+      "reaction_f": 86
+    },
+    {
+      "shot_id": "SH01",
+      "speaker": "grandfather",
+      "word": "face",
+      "start_s": 3.7082,
+      "end_s": 4.2421,
+      "start_f": 90,
+      "end_f": 103,
+      "reaction_f": 88
+    },
+    {
+      "shot_id": "SH03",
+      "speaker": "renji",
+      "word": "Not",
+      "start_s": 11.8,
+      "end_s": 12.0105,
+      "start_f": 284,
+      "end_f": 289,
+      "reaction_f": 282
+    },
+    {
+      "shot_id": "SH03",
+      "speaker": "renji",
+      "word": "yet",
+      "start_s": 12.0041,
+      "end_s": 12.3594,
+      "start_f": 289,
+      "end_f": 298,
+      "reaction_f": 287
+    },
+    {
+      "shot_id": "SH03",
+      "speaker": "renji",
+      "word": "Don't",
+      "start_s": 12.7936,
+      "end_s": 12.9252,
+      "start_f": 308,
+      "end_f": 311,
+      "reaction_f": 306
+    },
+    {
+      "shot_id": "SH03",
+      "speaker": "renji",
+      "word": "go",
+      "start_s": 12.9384,
+      "end_s": 13.0568,
+      "start_f": 312,
+      "end_f": 314,
+      "reaction_f": 310
+    },
+    {
+      "shot_id": "SH03",
+      "speaker": "renji",
+      "word": "dark",
+      "start_s": 13.0568,
+      "end_s": 13.3857,
+      "start_f": 314,
+      "end_f": 322,
+      "reaction_f": 312
+    },
+    {
+      "shot_id": "SH03",
+      "speaker": "renji",
+      "word": "yet",
+      "start_s": 13.3857,
+      "end_s": 13.7015,
+      "start_f": 322,
+      "end_f": 330,
+      "reaction_f": 320
+    },
+    {
+      "shot_id": "SH11",
+      "speaker": "grandfather",
+      "word": "Yet",
+      "start_s": 55.1,
+      "end_s": 55.3699,
+      "start_f": 1323,
+      "end_f": 1330,
+      "reaction_f": 1321
+    },
+    {
+      "shot_id": "SH11",
+      "speaker": "grandfather",
+      "word": "the",
+      "start_s": 55.3444,
+      "end_s": 55.458,
+      "start_f": 1329,
+      "end_f": 1332,
+      "reaction_f": 1327
+    },
+    {
+      "shot_id": "SH11",
+      "speaker": "grandfather",
+      "word": "alley",
+      "start_s": 55.4722,
+      "end_s": 55.9836,
+      "start_f": 1332,
+      "end_f": 1345,
+      "reaction_f": 1330
+    },
+    {
+      "shot_id": "SH11",
+      "speaker": "grandfather",
+      "word": "always",
+      "start_s": 55.9978,
+      "end_s": 56.4807,
+      "start_f": 1345,
+      "end_f": 1357,
+      "reaction_f": 1343
+    },
+    {
+      "shot_id": "SH11",
+      "speaker": "grandfather",
+      "word": "remembers",
+      "start_s": 56.4949,
+      "end_s": 57.1484,
+      "start_f": 1357,
+      "end_f": 1373,
+      "reaction_f": 1355
+    },
+    {
+      "shot_id": "SH11",
+      "speaker": "grandfather",
+      "word": "who",
+      "start_s": 57.1626,
+      "end_s": 57.3188,
+      "start_f": 1373,
+      "end_f": 1377,
+      "reaction_f": 1371
+    },
+    {
+      "shot_id": "SH11",
+      "speaker": "grandfather",
+      "word": "still",
+      "start_s": 57.333,
+      "end_s": 57.7166,
+      "start_f": 1377,
+      "end_f": 1386,
+      "reaction_f": 1375
+    },
+    {
+      "shot_id": "SH11",
+      "speaker": "grandfather",
+      "word": "keeps",
+      "start_s": 57.7307,
+      "end_s": 58.1001,
+      "start_f": 1387,
+      "end_f": 1395,
+      "reaction_f": 1385
+    },
+    {
+      "shot_id": "SH11",
+      "speaker": "grandfather",
+      "word": "its",
+      "start_s": 58.1143,
+      "end_s": 58.3131,
+      "start_f": 1396,
+      "end_f": 1401,
+      "reaction_f": 1394
+    },
+    {
+      "shot_id": "SH11",
+      "speaker": "grandfather",
+      "word": "light",
+      "start_s": 58.3273,
+      "end_s": 58.7953,
+      "start_f": 1401,
+      "end_f": 1412,
+      "reaction_f": 1399
+    }
+  ]
+}

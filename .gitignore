@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.blend1
+blend/
+renders/
+presets/
+character_generator.html
+assets/models/
+audio/vo_0*.wav
+audio/omagatoki_vo_65s.*
+audio/omagatoki_master_65s.m4a
+audio/_raw_*.wav
