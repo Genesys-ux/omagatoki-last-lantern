@@ -429,10 +429,145 @@ def _build_inari_shrine_alcove(mats, cols, mode="twilight"):
     # Realistic Nagare-zukuri Wooden Inari Shrine (y=23.4 m, on terrace z=0.16)
     sy, sz = 23.4, 0.16
     place_prop_instance("Prop_InariShrine", "Inari_Main_Shrine", (0.0, sy, sz), rot_z=0.0, scale=1.0, target_col=col_l1)
-    # ANTI-CLIPPING FIX: Brass bell, bell rope, hook & lantern placed strictly UNDER roof soffit (z<=1.51 < 1.56) and clear of shimenawa (y=sy-0.72)
-    add_box("Shrine_BellBracket", (0.28, sy - 0.68, sz + 1.50), (0.04, 0.16, 0.025), mats["black_matte"], col_l1, bevel=0.004)
-    add_cyl("Shrine_Bell", (0.28, sy - 0.72, sz + 1.42), 0.085, 0.14, mats["brass"], col_l1, seg=16)
-    add_cyl("Shrine_BellRope", (0.28, sy - 0.72, sz + 0.98), 0.021, 0.78, mats["shironeri"], col_l1, seg=10)
+    # ANTI-CLIPPING FIX: Brass bell, 7-bone flexible bell rope, grip & hinged paper shide strictly UNDER roof soffit
+    rx, ry = 0.28, sy - 0.72
+    add_box("Shrine_BellBracket", (rx, sy - 0.68, sz + 1.50), (0.04, 0.16, 0.025), mats["black_matte"], col_l1, bevel=0.004)
+    col_dyn = cols["Dynamic_Animated"]
+
+    bell_pivot = bpy.data.objects.new("Shrine_Bell_Pivot", None)
+    bell_pivot.location = (rx, ry, sz + 1.49)
+    col_dyn.objects.link(bell_pivot)
+    bell_obj = add_cyl("Shrine_Bell", (rx, ry, sz + 1.42), 0.085, 0.14, mats["brass"], col_dyn, seg=18)
+    bell_obj.parent = bell_pivot
+    bpy.context.view_layer.update()
+    bell_obj.matrix_parent_inverse = bell_pivot.matrix_world.inverted()
+
+    # 7-Bone B-Bone Armature (Rope_1..Rope_7) + curved rope mesh + Shrine_Rope_Grip at middle segment 4
+    rope_top_z = sz + 1.38   # 1.54
+    rope_bot_z = sz + 0.54   # 0.70 (total 0.84 m = 7 x 0.12 m)
+    n_bones = 7
+    seg_len = (rope_top_z - rope_bot_z) / n_bones
+
+    rope_arm_d = bpy.data.armatures.new("Arm_Shrine_BellRope_D")
+    rope_arm_d.display_type = "BBONE"
+    rope_arm = bpy.data.objects.new("Arm_Shrine_BellRope", rope_arm_d)
+    rope_arm.location = (rx, ry, rope_top_z)
+    col_dyn.objects.link(rope_arm)
+
+    bpy.context.view_layer.objects.active = rope_arm
+    bpy.ops.object.mode_set(mode="EDIT")
+    r_ebs = rope_arm_d.edit_bones
+    prev_eb = None
+    for bi in range(n_bones):
+        eb = r_ebs.new(f"Rope_{bi + 1}")
+        eb.head = (0.0, 0.0, -bi * seg_len)
+        eb.tail = (0.0, 0.0, -(bi + 1) * seg_len)
+        eb.bbone_segments = 4
+        eb.bbone_x = 0.014
+        eb.bbone_z = 0.014
+        eb.bbone_easein = 1.0
+        eb.bbone_easeout = 1.0
+        eb.use_deform = True
+        if prev_eb is not None:
+            eb.parent = prev_eb
+            eb.use_connect = True
+        prev_eb = eb
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    for pb_r in rope_arm.pose.bones:
+        pb_r.rotation_mode = "XYZ"
+    for bi in range(4):
+        rope_arm.pose.bones[f"Rope_{bi + 1}"].ik_stretch = 0.06
+
+    # Grip Empty at middle of Rope_4 (local z = -3.5 * seg_len -> world z ~ 1.12 m)
+    grip_z_world = rope_top_z - 3.5 * seg_len
+    rope_grip = bpy.data.objects.new("Shrine_Rope_Grip", None)
+    rope_grip.location = (rx, ry, grip_z_world)
+    col_dyn.objects.link(rope_grip)
+
+    # Bind Rope_4 IK (chain_count=4) to Shrine_Rope_Grip so moving Grip bends segments 1..4 organically!
+    c_rope_ik = rope_arm.pose.bones["Rope_4"].constraints.new("IK")
+    c_rope_ik.name = "Rope_Grip_IK"
+    c_rope_ik.target = rope_grip
+    c_rope_ik.chain_count = 4
+    c_rope_ik.use_stretch = True
+
+    # Build curved braided 36-ring Shrine_BellRope mesh weighted smoothly across Rope_1..Rope_7
+    bm_rp = bmesh.new()
+    n_rings, rad_segs = 36, 14
+    rp_rings, rp_w = [], []
+    for ri in range(n_rings + 1):
+        u = ri / n_rings
+        lz = -u * (rope_top_z - rope_bot_z)
+        r_ring = 0.022 + 0.006 * math.exp(-(((u - 0.50) / 0.11) ** 2)) + 0.007 * max(0.0, (u - 0.88) / 0.12)
+        bf = u * n_bones
+        b0 = min(n_bones, max(1, int(math.floor(bf)) + 1))
+        frac = bf - math.floor(bf)
+        if frac > 0.65 and b0 < n_bones:
+            t_w = (frac - 0.65) / 0.35
+            wmap = {f"Rope_{b0}": 1.0 - t_w, f"Rope_{b0 + 1}": t_w}
+        elif frac < 0.35 and b0 > 1:
+            t_w = frac / 0.35
+            wmap = {f"Rope_{b0 - 1}": 1.0 - t_w, f"Rope_{b0}": t_w}
+        else:
+            wmap = {f"Rope_{b0}": 1.0}
+        ring = []
+        for si in range(rad_segs):
+            ang = 2.0 * math.pi * si / rad_segs + u * math.pi * 6.0
+            v = bm_rp.verts.new((r_ring * math.cos(ang), r_ring * math.sin(ang), lz))
+            ring.append(v)
+            rp_w.append(wmap)
+        rp_rings.append(ring)
+    for ri in range(n_rings):
+        for si in range(rad_segs):
+            snext = (si + 1) % rad_segs
+            bm_rp.faces.new((rp_rings[ri][si], rp_rings[ri][snext], rp_rings[ri + 1][snext], rp_rings[ri + 1][si]))
+    bm_rp.faces.new(list(reversed(rp_rings[0])))
+    bm_rp.faces.new(rp_rings[-1])
+    bmesh.ops.recalc_face_normals(bm_rp, faces=bm_rp.faces)
+    m_rp = bpy.data.meshes.new("Shrine_BellRope_M")
+    bm_rp.to_mesh(m_rp)
+    bm_rp.free()
+    o_rp = bpy.data.objects.new("Shrine_BellRope", m_rp)
+    o_rp.data.materials.append(mats["shironeri"])
+    set_smooth(o_rp)
+    for vi, wmap in enumerate(rp_w):
+        for bname, wval in wmap.items():
+            vg = o_rp.vertex_groups.get(bname) or o_rp.vertex_groups.new(name=bname)
+            vg.add([vi], wval, "REPLACE")
+    o_rp.parent = rope_arm
+    mod_rp = o_rp.modifiers.new("Armature", "ARMATURE")
+    mod_rp.object = rope_arm
+    mod_rp.use_vertex_groups = True
+    mod_rp.use_deform_preserve_volume = True
+    col_dyn.objects.link(o_rp)
+
+    # 4 separate hinged white origami paper Shide strips along eaves (flutter 2f after bell)
+    for sh_i, sh_x in enumerate((-0.36, -0.14, 0.12, 0.36)):
+        bm_sh = bmesh.new()
+        zpts = [
+            (0.0, 0.0, 0.0), (0.018, 0.0, -0.045),
+            (-0.018, -0.004, -0.048), (0.016, -0.006, -0.095),
+            (-0.016, -0.008, -0.098), (0.012, -0.010, -0.142),
+            (0.0, -0.012, -0.175),
+        ]
+        hw = 0.018
+        strips = []
+        for zp in zpts:
+            strips.append((bm_sh.verts.new((zp[0] - hw, zp[1], zp[2])), bm_sh.verts.new((zp[0] + hw, zp[1], zp[2]))))
+        for k in range(len(strips) - 1):
+            bm_sh.faces.new((strips[k][0], strips[k][1], strips[k + 1][1], strips[k + 1][0]))
+        bmesh.ops.recalc_face_normals(bm_sh, faces=bm_sh.faces)
+        m_sh = bpy.data.meshes.new(f"Shrine_Shide_{sh_i}_M")
+        bm_sh.to_mesh(m_sh)
+        bm_sh.free()
+        o_sh = bpy.data.objects.new(f"Shrine_Shide_{sh_i}", m_sh)
+        o_sh.location = (sh_x, sy - 0.74, sz + 1.35)
+        o_sh.data.materials.append(mats["shironeri"])
+        s_sh = o_sh.modifiers.new("Thick", "SOLIDIFY")
+        s_sh.thickness = 0.003
+        col_dyn.objects.link(o_sh)
+
     add_box("Shrine_LanternHook", (-0.28, sy - 0.68, sz + 1.50), (0.03, 0.16, 0.024), mats["black_matte"], col_l1, bevel=0.004)
 
     sky_fill = add_point_light("Inari_Alcove_SkyFill", (0.0, 19.0, 2.75), "#A6B2EE", 205.0, 1.2, col_rig)

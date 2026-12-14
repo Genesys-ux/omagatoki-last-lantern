@@ -264,8 +264,8 @@ HEAD_OUTLINE_THICKNESS = 0.025
 HEAD_OUTLINE_MIN_FACTOR = 0.76
 HAIR_OUTLINE_THICKNESS = 0.024
 HAIR_OUTLINE_MIN_FACTOR = 0.78
-TORSO_OUTLINE_BASE = 0.016
-TORSO_OUTLINE_VAR = 0.010
+TORSO_OUTLINE_BASE = 0.022
+TORSO_OUTLINE_VAR = 0.008
 
 
 def compute_head_ink_weight(co, sp, hair_style="wolf_cut_damp"):
@@ -299,21 +299,28 @@ def compute_hair_ink_weight(co, ring_idx, rz_eff):
     return max(0.0, min(1.0, ef * max(0.66, 0.66 + 0.34 * ht + bw_ink)))
 
 
-def compute_torso_outline_offset(co, normal, body_w=0.82):
+def compute_torso_ink_weight(co):
+    """Dynamic line weight matching compute_head_ink_weight (thicker on lower/shadow contour)."""
     sz = max(-1.0, min(1.0, (co.z - Z_TORSO) / TORSO_HZ))
     ang = math.atan2(co.y, co.x)
     w = max(
-        0.70,
+        HEAD_OUTLINE_MIN_FACTOR,
         min(
             1.0,
-            0.70
+            0.48
             + 0.54 * (((1.0 - sz) * 0.5) ** 1.15)
             + (0.08 * math.sin(2.0 * ang - 0.4) + 0.05 * math.cos(3.0 * ang))
-            * (0.35 + 0.65 * (1.0 - abs(sz))),
+            * (0.4 + 0.6 * (1.0 - abs(sz))),
         ),
     )
+    return w
+
+
+def compute_torso_outline_offset(co, normal, body_w=0.82):
+    sz = max(-1.0, min(1.0, (co.z - Z_TORSO) / TORSO_HZ))
+    w = compute_torso_ink_weight(co)
     radial_thick = TORSO_OUTLINE_BASE + TORSO_OUTLINE_VAR * w
-    z_taper = 1.0 if sz <= 0.80 else max(0.14, 1.0 - (sz - 0.80) / 0.20)
+    z_taper = 1.0 if sz <= 0.85 else max(0.85, 1.0 - (sz - 0.85) / 0.50)
     return Vector((
         co.x + normal.x * radial_thick,
         co.y + normal.y * radial_thick,
@@ -347,7 +354,24 @@ def lift_hex(h, mix_w):
     return "#{:02x}{:02x}{:02x}".format(cl(r + (1 - r) * mix_w), cl(g + (1 - g) * mix_w), cl(b + (1 - b) * mix_w))
 
 
-def make_flat_mat(name, hex_color, backface_cull=False):
+def get_mat_emission_rgba(mat):
+    """Read linear RGBA directly from ShaderNodeEmission on head/torso outline material."""
+    if mat and mat.use_nodes and mat.node_tree:
+        for nd in mat.node_tree.nodes:
+            if nd.type == "EMISSION" and "Color" in nd.inputs:
+                return tuple(float(c) for c in nd.inputs["Color"].default_value)
+    return (*hex_to_linear(PALETTE["INK_ESPRESSO"]), 1.0)
+
+
+def linear_rgba_to_hex(rgba):
+    def _to_srgb(u):
+        u = max(0.0, min(1.0, float(u)))
+        return 12.92 * u if u <= 0.0031308 else 1.055 * (u ** (1.0 / 2.4)) - 0.055
+    r, g, b = (int(round(_to_srgb(c) * 255.0)) for c in rgba[:3])
+    return "#{:02x}{:02x}{:02x}".format(max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b)))
+
+
+def make_flat_mat_rgba(name, rgba, backface_cull=False):
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
     mat.roughness = 1.0
@@ -356,7 +380,9 @@ def make_flat_mat(name, hex_color, backface_cull=False):
     n.clear()
     out = n.new("ShaderNodeOutputMaterial")
     emit = n.new("ShaderNodeEmission")
-    lin = (*hex_to_linear(hex_color), 1.0)
+    lin = tuple(float(c) for c in rgba[:4])
+    if len(lin) == 3:
+        lin = (*lin, 1.0)
     emit.inputs["Color"].default_value = lin
     emit.inputs["Strength"].default_value = 1.0
     mat.use_backface_culling = backface_cull
@@ -379,6 +405,10 @@ def make_flat_mat(name, hex_color, backface_cull=False):
         l.new(emit.outputs["Emission"], mix_sh.inputs[2])
         l.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
     return mat
+
+
+def make_flat_mat(name, hex_color, backface_cull=False):
+    return make_flat_mat_rgba(name, (*hex_to_linear(hex_color), 1.0), backface_cull=backface_cull)
 
 
 def make_masking_head_mat(name, hex_color="#FFFFFF"):
@@ -425,6 +455,42 @@ def make_glow_lantern_mat(name, core_hex="#FFA400", edge_hex="#FFE082", strength
     if "Emission Color" in pbsdf.inputs:
         pbsdf.inputs["Emission Color"].default_value = (*hex_to_linear(core_hex), 1.0)
         pbsdf.inputs["Emission Strength"].default_value = strength * 0.8
+    mix_sh = n.new("ShaderNodeMixShader")
+    l.new(lp.outputs["Is Camera Ray"], mix_sh.inputs["Fac"])
+    l.new(pbsdf.outputs["BSDF"], mix_sh.inputs[1])
+    l.new(emit.outputs["Emission"], mix_sh.inputs[2])
+    l.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
+    return mat
+
+
+def make_chochin_paper_mat(name, is_lit=False):
+    """Dedicated glowing washi lantern paper shader (camera + bounce rays always warm bright white)."""
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    mat["char_cel_25d"] = True
+    n, l = mat.node_tree.nodes, mat.node_tree.links
+    n.clear()
+    out = n.new("ShaderNodeOutputMaterial")
+
+    cam_col = (*hex_to_linear("#FFFDF4" if not is_lit else "#FFF4BE"), 1.0)
+    em_col = (*hex_to_linear("#FFFDF4" if not is_lit else "#FFE082"), 1.0)
+    cam_str = 1.25 if not is_lit else 2.2
+    bnc_str = 1.05 if not is_lit else 1.8
+
+    emit = n.new("ShaderNodeEmission")
+    emit.inputs["Color"].default_value = cam_col
+    emit.inputs["Strength"].default_value = cam_str
+
+    pbsdf = n.new("ShaderNodeBsdfPrincipled")
+    pbsdf.inputs["Base Color"].default_value = cam_col
+    pbsdf.inputs["Roughness"].default_value = 0.85
+    if "Specular IOR Level" in pbsdf.inputs:
+        pbsdf.inputs["Specular IOR Level"].default_value = 0.1
+    if "Emission Color" in pbsdf.inputs:
+        pbsdf.inputs["Emission Color"].default_value = em_col
+        pbsdf.inputs["Emission Strength"].default_value = bnc_str
+
+    lp = n.new("ShaderNodeLightPath")
     mix_sh = n.new("ShaderNodeMixShader")
     l.new(lp.outputs["Is Camera Ray"], mix_sh.inputs["Fac"])
     l.new(pbsdf.outputs["BSDF"], mix_sh.inputs[1])
@@ -530,6 +596,42 @@ def make_crisp_cel_mat(
     return mat
 
 
+def make_chochin_paper_mat(name, is_lit=False):
+    """Dedicated glowing washi lantern paper shader (camera + bounce rays always warm bright white)."""
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    mat["char_cel_25d"] = True
+    n, l = mat.node_tree.nodes, mat.node_tree.links
+    n.clear()
+    out = n.new("ShaderNodeOutputMaterial")
+
+    cam_col = (*hex_to_linear("#FFFDF4" if not is_lit else "#FFF4BE"), 1.0)
+    em_col = (*hex_to_linear("#FFFDF4" if not is_lit else "#FFE082"), 1.0)
+    cam_str = 1.25 if not is_lit else 2.2
+    bnc_str = 1.05 if not is_lit else 1.8
+
+    emit = n.new("ShaderNodeEmission")
+    emit.inputs["Color"].default_value = cam_col
+    emit.inputs["Strength"].default_value = cam_str
+
+    pbsdf = n.new("ShaderNodeBsdfPrincipled")
+    pbsdf.inputs["Base Color"].default_value = cam_col
+    pbsdf.inputs["Roughness"].default_value = 0.85
+    if "Specular IOR Level" in pbsdf.inputs:
+        pbsdf.inputs["Specular IOR Level"].default_value = 0.1
+    if "Emission Color" in pbsdf.inputs:
+        pbsdf.inputs["Emission Color"].default_value = em_col
+        pbsdf.inputs["Emission Strength"].default_value = bnc_str
+
+    lp = n.new("ShaderNodeLightPath")
+    mix_sh = n.new("ShaderNodeMixShader")
+    l.new(lp.outputs["Is Camera Ray"], mix_sh.inputs["Fac"])
+    l.new(pbsdf.outputs["BSDF"], mix_sh.inputs[1])
+    l.new(emit.outputs["Emission"], mix_sh.inputs[2])
+    l.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
+    return mat
+
+
 def make_detailed_hair_mat(name, base_hex, light_angle=-32.0):
     """Flat 2D hair shader with crisp base + cool shadow + contour rim highlight."""
     r, g, b = hex_to_rgb01(base_hex)
@@ -620,6 +722,42 @@ def make_detailed_hair_mat(name, base_hex, light_angle=-32.0):
     return mat
 
 
+def make_chochin_paper_mat(name, is_lit=False):
+    """Dedicated glowing washi lantern paper shader (camera + bounce rays always warm bright white)."""
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    mat["char_cel_25d"] = True
+    n, l = mat.node_tree.nodes, mat.node_tree.links
+    n.clear()
+    out = n.new("ShaderNodeOutputMaterial")
+
+    cam_col = (*hex_to_linear("#FFFDF4" if not is_lit else "#FFF4BE"), 1.0)
+    em_col = (*hex_to_linear("#FFFDF4" if not is_lit else "#FFE082"), 1.0)
+    cam_str = 1.25 if not is_lit else 2.2
+    bnc_str = 1.05 if not is_lit else 1.8
+
+    emit = n.new("ShaderNodeEmission")
+    emit.inputs["Color"].default_value = cam_col
+    emit.inputs["Strength"].default_value = cam_str
+
+    pbsdf = n.new("ShaderNodeBsdfPrincipled")
+    pbsdf.inputs["Base Color"].default_value = cam_col
+    pbsdf.inputs["Roughness"].default_value = 0.85
+    if "Specular IOR Level" in pbsdf.inputs:
+        pbsdf.inputs["Specular IOR Level"].default_value = 0.1
+    if "Emission Color" in pbsdf.inputs:
+        pbsdf.inputs["Emission Color"].default_value = em_col
+        pbsdf.inputs["Emission Strength"].default_value = bnc_str
+
+    lp = n.new("ShaderNodeLightPath")
+    mix_sh = n.new("ShaderNodeMixShader")
+    l.new(lp.outputs["Is Camera Ray"], mix_sh.inputs["Fac"])
+    l.new(pbsdf.outputs["BSDF"], mix_sh.inputs[1])
+    l.new(emit.outputs["Emission"], mix_sh.inputs[2])
+    l.new(mix_sh.outputs["Shader"], out.inputs["Surface"])
+    return mat
+
+
 # ====================================================================
 # 3. COLLECTIONS & MESH HELPERS
 # ====================================================================
@@ -632,6 +770,7 @@ COL_NAMES = [
     "Col_Back_Props",
     "Col_Limbs_And_Props",
     "Col_Head",
+    "GP_Outline_Targets",
 ]
 
 
@@ -888,28 +1027,47 @@ def build_character(preset_key, override=None, location=(0.0, 0.0, 0.0), rot_z=0
     root["body_width"] = body_w
     col_rig.objects.link(root)
 
-    def make_pivot(name, loc, parent_obj):
+    created_objs = []
+
+    def _reg_obj(obj):
+        if obj not in created_objs:
+            created_objs.append(obj)
+        return obj
+
+    def make_pivot(name, loc, parent_obj=None):
         p = bpy.data.objects.new(pfx + name, None)
         p.location = loc
-        p.parent = parent_obj
-        bpy.context.view_layer.update()
-        if parent_obj is not root:
-            p.matrix_parent_inverse = parent_obj.matrix_world.inverted()
+        if parent_obj is not None:
+            p.parent = parent_obj
+            bpy.context.view_layer.update()
+            if parent_obj is not root:
+                p.matrix_parent_inverse = parent_obj.matrix_world.inverted()
         col_rig.objects.link(p)
+        _reg_obj(p)
         return p
 
-    piv_torso = make_pivot("Torso_Pivot", (0.0, 0.0, 0.58), root)
-    piv_head = make_pivot("Head_Pivot", (0.0, 0.0, 1.12), piv_torso)
+    # Build Armature early at unit scale (h_scale is baked cleanly at the end so arm_obj.scale == (1,1,1))
+    arm_data = bpy.data.armatures.new(f"Arm_{pfx}Rig_D")
+    arm_data.display_type = "BBONE"
+    arm_obj = bpy.data.objects.new(f"Arm_{pfx}Rig", arm_data)
+    arm_obj["Armature_25D_Rig"] = True
+    arm_obj.parent = root
+    col_rig.objects.link(arm_obj)
 
-    # Shared & per-character materials (never pure black #000000; always espresso #2A1612)
+    piv_torso = make_pivot("Torso_Pivot", (0.0, 0.0, 0.58), root)
+    piv_head = make_pivot("Head_Pivot", (0.0, 0.0, 1.12), None)
+
+    # Shared & per-character materials (read outline RGBA directly from Mat_Ink_Espresso so limbs match 100%)
     mat_outline = bpy.data.materials.get("Mat_Ink_Espresso") or make_flat_mat("Mat_Ink_Espresso", PALETTE["INK_ESPRESSO"], backface_cull=True)
-    mat_ink = bpy.data.materials.get("Mat_Ink_Features") or make_flat_mat("Mat_Ink_Features", PALETTE["INK_ESPRESSO"])
+    outline_rgba = get_mat_emission_rgba(mat_outline)
+    mat_ink = bpy.data.materials.get("Mat_Ink_Features") or make_flat_mat_rgba("Mat_Ink_Features", outline_rgba)
     mat_seam_dark = bpy.data.materials.get("Mat_Seam_Espresso") or make_flat_mat("Mat_Seam_Espresso", "#38211C")
     mat_holdout = bpy.data.materials.get("Mat_Torso_Holdout") or make_holdout_mat("Mat_Torso_Holdout")
     mat_holdout_cull = bpy.data.materials.get("Mat_Torso_Outline_Holdout") or make_holdout_mat("Mat_Torso_Outline_Holdout", backface_cull=True)
     mat_white_flat = bpy.data.materials.get("Mat_White_Pure") or make_flat_mat("Mat_White_Pure", PALETTE["WHITE_FLAT"])
-    mat_arm_noodle = bpy.data.materials.get("Mat_Arm_Noodle") or make_flat_mat("Mat_Arm_Noodle", PALETTE["ARM_NOODLE"])
-    mat_leg_noodle = bpy.data.materials.get("Mat_Leg_Noodle") or make_flat_mat("Mat_Leg_Noodle", PALETTE["LEG_NOODLE"])
+    mat_stick_synced = bpy.data.materials.get("Mat_StickLimb_Synced") or make_flat_mat_rgba("Mat_StickLimb_Synced", outline_rgba)
+    mat_arm_noodle = mat_stick_synced
+    mat_leg_noodle = mat_stick_synced
 
     # Pure flat white #FFFFFF Masking Effect head (no gray chin dirt, no nose, no blush)
     mat_head = make_masking_head_mat(pfx + "Mat_Head", cfg.get("skinColor", "#FFFFFF"))
@@ -934,7 +1092,10 @@ def build_character(preset_key, override=None, location=(0.0, 0.0, 0.0), rot_z=0
     mat_vinyl_kasa = make_crisp_cel_mat(pfx + "Mat_VinylKasa", "#CBD8E6", hex_shadow="#8FA3BA", hex_highlight="#F0F7FF", no_hi=False, light_angle=light_angle)
     mat_mustache = make_crisp_cel_mat(pfx + "Mat_Mustache", "#B8B5AE", hex_shadow="#88857E", light_angle=light_angle)
 
+    torso_skin_objs = []
+
     def link_part(obj, target_col, parent_obj=None, local_to_parent=False):
+        _reg_obj(obj)
         if parent_obj is not None:
             par = parent_obj
         elif target_col in (col_body, col_back, col_torso_outline, col_torso_holdout, col_torso_outline_hold):
@@ -945,6 +1106,8 @@ def build_character(preset_key, override=None, location=(0.0, 0.0, 0.0), rot_z=0
         if par is not root and not local_to_parent:
             bpy.context.view_layer.update()
             obj.matrix_parent_inverse = par.matrix_world.inverted()
+        if par is piv_torso:
+            torso_skin_objs.append(obj)
         return move_to_col(obj, target_col)
 
     def add_dynamic_outline(obj, max_thickness=0.025, min_factor=0.72, weight_fn=None, locked=False):
@@ -970,7 +1133,7 @@ def build_character(preset_key, override=None, location=(0.0, 0.0, 0.0), rot_z=0
         mod.thickness_vertex_group = min_factor
         return mod
 
-    def make_curve_obj(name, pts_r, base_radius, mat, target_col, closed=False, outline=None, post_scale=None, parent_obj=None, sharp=False, local_to_parent=False):
+    def make_curve_obj(name, pts_r, base_radius, mat, target_col, closed=False, outline=None, post_scale=None, parent_obj=None, sharp=False, local_to_parent=False, force_mesh=False):
         c = bpy.data.curves.new(pfx + name + "_C", type="CURVE")
         c.dimensions = "3D"
         c.bevel_depth = base_radius
@@ -987,7 +1150,7 @@ def build_character(preset_key, override=None, location=(0.0, 0.0, 0.0), rot_z=0
         obj = bpy.data.objects.new(pfx + name, c)
         bpy.context.collection.objects.link(obj)
         obj.data.materials.append(mat)
-        if outline or post_scale:
+        if outline or post_scale or force_mesh or (parent_obj is piv_torso):
             obj = convert_curve_to_mesh(obj)
             if post_scale:
                 obj.data.transform(Matrix.Diagonal((*post_scale, 1.0)))
@@ -1379,6 +1542,24 @@ def build_character(preset_key, override=None, location=(0.0, 0.0, 0.0), rot_z=0
         oo.data.materials.append(mt); set_smooth(oo); oo.visible_shadow = False
         link_part(oo, cl, piv_torso)
 
+    def _add_torso_garment_outline(src_obj, name, thickness=0.024):
+        ob_out = bpy.data.objects.new(pfx + name + "_Outline", src_obj.data.copy())
+        bpy.context.collection.objects.link(ob_out)
+        bm_o = bmesh.new()
+        bm_o.from_mesh(ob_out.data)
+        bmesh.ops.recalc_face_normals(bm_o, faces=bm_o.faces)
+        bm_o.to_mesh(ob_out.data)
+        bm_o.free()
+        ob_out.data.update()
+        ob_out.data.materials.clear()
+        ob_out.data.materials.append(mat_holdout)
+        set_smooth(ob_out)
+        ob_out.visible_shadow = False
+        ob_out.lineart.usage = "INCLUDE"
+        add_dynamic_outline(ob_out, max_thickness=thickness, min_factor=HEAD_OUTLINE_MIN_FACTOR, weight_fn=compute_torso_ink_weight, locked=True)
+        link_part(ob_out, col_torso_outline, piv_torso)
+        return ob_out
+
     def make_armor_band(name, zb, zt, a0, a1, rb, rt, thick, mat, nu=44, nv=2, closed=False, seam=True):
         bm_b, b_rings = bmesh.new(), []
         uc = nu if closed else nu + 1
@@ -1396,154 +1577,345 @@ def build_character(preset_key, override=None, location=(0.0, 0.0, 0.0), rot_z=0
         ob.data.materials.append(mat); set_smooth(ob)
         s = ob.modifiers.new("Thick", "SOLIDIFY"); s.thickness = thick; s.offset = -1.0
         apply_modifier_safe(ob, "Thick")
+        bm_fix = bmesh.new()
+        bm_fix.from_mesh(ob.data)
+        bmesh.ops.recalc_face_normals(bm_fix, faces=bm_fix.faces)
+        bm_fix.to_mesh(ob.data)
+        bm_fix.free()
+        ob.data.update()
+        ob.lineart.usage = "INCLUDE"
         link_part(ob, col_body, piv_torso)
+        _add_torso_garment_outline(ob, name, thickness=0.024)
         if seam:
             rxb, ryb = torso_radii_at_z(zb, body_w)
             pts = [((rxb + rb + 0.0006) * math.sin(a0 + i / nu * (a1 - a0)), -(ryb + rb + 0.0006) * math.cos(a0 + i / nu * (a1 - a0)), zb, 1.0) for i in range(uc)]
-            make_curve_obj(name + "_Seam", pts, 0.0026, mat_seam_dark, col_body, closed=closed, parent_obj=piv_torso)
+            make_curve_obj(name + "_Seam", pts, 0.0036, mat_ink, col_body, closed=closed, parent_obj=piv_torso)
 
     def make_lower_shell(name, max_z, mat, r_delta=0.005, z_delta=0.002, seam=True):
         bm_s = build_capsule_bmesh(r_delta, z_delta, n_u=56, n_v=34, max_z=max_z, body_w=body_w)
         ms = bpy.data.meshes.new(pfx + name + "_M"); bm_s.to_mesh(ms); bm_s.free()
         os_ = bpy.data.objects.new(pfx + name, ms)
         bpy.context.collection.objects.link(os_)
-        os_.data.materials.append(mat); set_smooth(os_); link_part(os_, col_body, piv_torso)
+        os_.data.materials.append(mat); set_smooth(os_)
+        os_.lineart.usage = "INCLUDE"
+        link_part(os_, col_body, piv_torso)
+        _add_torso_garment_outline(os_, name, thickness=0.024)
         if seam:
             rxt, ryt = torso_radii_at_z(max_z, body_w)
             pts = [((rxt + r_delta + 0.001) * math.sin(i / 44.0 * 2 * math.pi), -(ryt + r_delta + 0.001) * math.cos(i / 44.0 * 2 * math.pi), max_z, 1.0) for i in range(44)]
-            make_curve_obj(name + "_WaistSeam", pts, 0.0026, mat_seam_dark, col_body, closed=True, parent_obj=piv_torso)
+            make_curve_obj(name + "_WaistSeam", pts, 0.0036, mat_ink, col_body, closed=True, parent_obj=piv_torso)
 
     # ----------------------------------------------------------------
-    # 5F. POSE, NOODLE LIMBS (#3A2418 ARMS / #2B2230 LEGS), WHITE MITTENS & JIKA-TABI
+    # 5F. ARMATURE (B-BONE + IK/FK), SLEEVELESS STICK LIMBS & 3D HAND SPHERES
     # ----------------------------------------------------------------
     pose = get_pose_data(cfg["pose"], cfg["handprop"], body_w)
-    piv_armUpperL = make_pivot("ArmUpperL_Pivot", pose["shoulderL"], piv_torso)
-    piv_armLowerL = make_pivot("ArmLowerL_Pivot", pose["elbowL"], piv_armUpperL)
-    piv_handL     = make_pivot("HandL_Pivot",     pose["handL"], piv_armLowerL)
-    piv_armUpperR = make_pivot("ArmUpperR_Pivot", pose["shoulderR"], piv_torso)
-    piv_armLowerR = make_pivot("ArmLowerR_Pivot", pose["elbowR"], piv_armUpperR)
-    piv_handR     = make_pivot("HandR_Pivot",     pose["handR"], piv_armLowerR)
-    piv_legUpperL = make_pivot("LegUpperL_Pivot", (-0.072, 0.002, 0.592), root)
-    piv_legLowerL = make_pivot("LegLowerL_Pivot", (-0.074, -0.008, 0.312), piv_legUpperL)
-    piv_footL     = make_pivot("FootL_Pivot",     (-0.074, 0.004, 0.042), piv_legLowerL)
-    piv_legUpperR = make_pivot("LegUpperR_Pivot", ( 0.072, 0.002, 0.592), root)
-    piv_legLowerR = make_pivot("LegLowerR_Pivot", ( 0.074, -0.008, 0.312), piv_legUpperR)
-    piv_footR     = make_pivot("FootR_Pivot",     ( 0.074, 0.004, 0.042), piv_legLowerR)
+    sx_arm = 0.162 * (body_w / 0.82)
+    rest_arm = {
+        "L": dict(
+            clav_in=(-0.055, 0.004, 1.020),
+            sh_in=(-sx_arm * 0.76, 0.004, 1.020),
+            sh=(-sx_arm, 0.004, 1.020),
+            el=(-0.238, 0.045, 0.825),
+            wr=(-0.205, -0.015, 0.630),
+            ht=(-0.198, -0.028, 0.575),
+            pole=(-0.340, 0.420, 0.840),
+        ),
+        "R": dict(
+            clav_in=(0.055, 0.004, 1.020),
+            sh_in=(sx_arm * 0.76, 0.004, 1.020),
+            sh=(sx_arm, 0.004, 1.020),
+            el=(0.238, 0.045, 0.825),
+            wr=(0.205, -0.015, 0.630),
+            ht=(0.198, -0.028, 0.575),
+            pole=(0.340, 0.420, 0.840),
+        ),
+    }
+    rest_leg = {
+        "L": dict(
+            hip_in=(-0.072, 0.002, 0.637),
+            hip=(-0.072, 0.002, 0.592),
+            knee=(-0.074, -0.022, 0.312),
+            ankle=(-0.074, 0.004, 0.042),
+            toe=(-0.074, -0.080, 0.008),
+            heel_piv=(-0.074, 0.038, 0.000),
+            ball_piv=(-0.074, -0.096, 0.000),
+            pole=(-0.074, -0.450, 0.340),
+        ),
+        "R": dict(
+            hip_in=(0.072, 0.002, 0.637),
+            hip=(0.072, 0.002, 0.592),
+            knee=(0.074, -0.022, 0.312),
+            ankle=(0.074, 0.004, 0.042),
+            toe=(0.074, -0.080, 0.008),
+            heel_piv=(0.074, 0.038, 0.000),
+            ball_piv=(0.074, -0.096, 0.000),
+            pole=(0.074, -0.450, 0.340),
+        ),
+    }
 
-    has_34_noragi = ot in ("renji_noragi", "happi_izakaya")
-    has_spirit_sleeve = ot in ("spirit_sumi_robe", "spirit_futaai_robe")
-    has_full_sleeve = ot in ("samue_craft", "commuter_trench")
+    bpy.context.view_layer.objects.active = arm_obj
+    bpy.ops.object.mode_set(mode="EDIT")
+    ebs = arm_data.edit_bones
 
-    def build_noodle_arm(side, sh, el, wr, p_up, p_lo, p_hd):
-        sg = -1 if side == "L" else 1
-        umid = _lerp3(sh, el, 0.45)
-        lmid = _lerp3(el, wr, 0.45)
+    def _add_eb(name, head, tail, parent=None, connect=False, deform=True, bbone_segs=1, bbone_r=0.014, roll=0.0):
+        eb = ebs.new(name)
+        eb.head = head
+        eb.tail = tail
+        eb.roll = roll
+        if parent is not None:
+            eb.parent = parent
+            eb.use_connect = connect
+        eb.use_deform = deform
+        eb.bbone_segments = bbone_segs
+        eb.bbone_x = bbone_r
+        eb.bbone_z = bbone_r
+        if bbone_segs > 1:
+            ease = 0.35 if any(k in name for k in ("Arm_", "Thigh", "Shin")) else 1.0
+            eb.bbone_easein = ease
+            eb.bbone_easeout = ease
+        return eb
 
-        if has_34_noragi:
-            # 3/4 wide sleeve covering upper arm down to elbow + Shu-iro silk cuff; noodle #3A2418 forearm below
-            make_curve_obj(f"SleeveUp_{side}", [(*sh, 1.05), (*umid, 1.15), (*el, 1.25)], 0.044, mat_primary_matte, col_limbs, outline=(0.011, 0.72), parent_obj=p_up)
-            # Shu-iro silk lining cuff rolled at elbow
-            cuff_p = _lerp3(sh, el, 0.96)
-            d_el = Vector(el) - Vector(sh)
-            rot_cuff = d_el.to_track_quat("Z", "Y").to_euler() if d_el.length > 1e-4 else (0, 0, 0)
-            add_prim("cyl", f"SilkCuff_{side}", mat_shu if ot == "renji_noragi" else mat_shironeri, col_limbs, cuff_p, rot_cuff, outline=(0.008, 0.74), parent_obj=p_up, r=0.050, d=0.032, seg=18)
-            if ot == "renji_noragi" and side == "R":
-                # Subtle boro repair patch on right elbow
-                add_prim("box", "Boro_Patch_R", mat_boro, col_limbs, (el[0] + 0.025, el[1] + 0.025, el[2] + 0.02), (0.2, 0.4, 0.1), scale=(0.036, 0.022, 0.042), parent_obj=p_up)
-            # Curved #3A2418 noodle forearm emerging cleanly from silk cuff
-            make_curve_obj(f"Noodle_Forearm_{side}", [(*el, 1.02), (*lmid, 1.00), (*wr, 0.92)], 0.0175, mat_arm_noodle, col_limbs, parent_obj=p_lo)
-        elif has_spirit_sleeve:
-            # Wide flowing spirit sleeves + gold trim + #3A2418 noodle wrist
-            make_curve_obj(f"SpiritSleeve_{side}", [(*sh, 0.95), (*umid, 1.15), (*el, 1.35)], 0.048, mat_primary_matte, col_limbs, outline=(0.012, 0.72), parent_obj=p_up)
-            cuff_p = _lerp3(sh, el, 0.96)
-            d_el = Vector(el) - Vector(sh)
-            rot_cuff = d_el.to_track_quat("Z", "Y").to_euler() if d_el.length > 1e-4 else (0, 0, 0)
-            add_prim("cyl", f"SpiritCuff_{side}", mat_gold_spirit, col_limbs, cuff_p, rot_cuff, outline=(0.008, 0.74), parent_obj=p_up, r=0.056, d=0.024, seg=18)
-            make_curve_obj(f"Noodle_Forearm_{side}", [(*el, 1.0), (*lmid, 0.98), (*wr, 0.92)], 0.017, mat_arm_noodle, col_limbs, parent_obj=p_lo)
-        else:
-            # Samue / trench coat sleeve down to 3/4 forearm + #3A2418 noodle wrist
-            fore_cut = _lerp3(el, wr, 0.55)
-            make_curve_obj(f"CoatArmUp_{side}", [(*sh, 0.96), (*umid, 1.06), (*el, 1.02)], 0.036, mat_primary_matte, col_limbs, outline=(0.010, 0.74), parent_obj=p_up)
-            make_curve_obj(f"CoatArmLo_{side}", [(*el, 1.02), (*_lerp3(el, fore_cut, 0.5), 1.04), (*fore_cut, 0.98)], 0.034, mat_primary_matte, col_limbs, outline=(0.010, 0.74), parent_obj=p_lo)
-            make_curve_obj(f"Noodle_Wrist_{side}", [(*fore_cut, 1.0), (*wr, 0.92)], 0.017, mat_arm_noodle, col_limbs, parent_obj=p_lo)
+    eb_root = _add_eb("Root", (0.0, 0.0, 0.0), (0.0, 0.0, 0.16), deform=False, bbone_r=0.025)
+    eb_pelvis = _add_eb("Pelvis", (0.0, 0.0, 0.580), (0.0, 0.0, 0.720), parent=eb_root, bbone_r=0.032)
+    eb_sp1 = _add_eb("Spine_1", (0.0, 0.0, 0.720), (0.0, 0.0, 0.880), parent=eb_pelvis, connect=True, bbone_segs=4, bbone_r=0.024)
+    eb_sp2 = _add_eb("Spine_2", (0.0, 0.0, 0.880), (0.0, 0.0, 1.020), parent=eb_sp1, connect=True, bbone_segs=4, bbone_r=0.024)
+    eb_chest = _add_eb("Chest", (0.0, 0.0, 1.020), (0.0, 0.0, 1.120), parent=eb_sp2, connect=True, bbone_r=0.028)
+    eb_neck = _add_eb("Neck", (0.0, 0.0, 1.120), (0.0, 0.0, 1.180), parent=eb_chest, connect=True, bbone_r=0.018)
+    _add_eb("Head", (0.0, 0.0, 1.180), (0.0, 0.0, 1.520), parent=eb_neck, connect=True, bbone_r=0.035)
 
-        # White mitten hand (#FFFFFF + #2A1612 outline)
-        add_prim("sphere", f"Mitten_Palm_{side}", mat_mitten, col_limbs, wr, scale=(0.032, 0.034, 0.029), outline=(0.008, 0.75), parent_obj=p_hd)
-        add_prim("sphere", f"Mitten_Thumb_{side}", mat_mitten, col_limbs, (wr[0] - sg * 0.022, wr[1] - 0.012, wr[2] + 0.014), scale=(0.015, 0.017, 0.014), outline=(0.005, 0.78), parent_obj=p_hd)
-        if cfg.get("sumiKnuckle") and side == "R":
-            # Subtle sumi ink smudge dot on back/top of right mitten knuckle
-            add_prim("sphere", "Sumi_Knuckle_Dot", mat_sumi, col_limbs, (wr[0] + 0.016, wr[1] + 0.006, wr[2] + 0.026), scale=(0.010, 0.009, 0.007), parent_obj=p_hd)
+    for s in ("L", "R"):
+        ar = rest_arm[s]
+        eb_cl = _add_eb(f"Clavicle.{s}", ar["clav_in"], ar["sh"], parent=eb_chest, bbone_r=0.014)
+        eb_au = _add_eb(f"Arm_Upper.{s}", ar["sh"], ar["el"], parent=eb_cl, connect=True, bbone_segs=9, bbone_r=0.012)
+        eb_al = _add_eb(f"Arm_Lower.{s}", ar["el"], ar["wr"], parent=eb_au, connect=True, bbone_segs=9, bbone_r=0.012)
+        _add_eb(f"Hand.{s}", ar["wr"], ar["ht"], parent=eb_al, connect=True, bbone_r=0.015)
 
-    # Leg style & footwear per character
+        _add_eb(f"IK_Hand.{s}", ar["wr"], (ar["wr"][0], ar["wr"][1] - 0.08, ar["wr"][2]), parent=eb_root, deform=False, bbone_r=0.018)
+        _add_eb(f"Pole_Elbow.{s}", ar["pole"], (ar["pole"][0], ar["pole"][1] + 0.08, ar["pole"][2]), parent=eb_chest, deform=False, bbone_r=0.015)
+
+        lg = rest_leg[s]
+        eb_th = _add_eb(f"Thigh.{s}", lg["hip"], lg["knee"], parent=eb_pelvis, bbone_segs=5, bbone_r=0.013)
+        eb_sh = _add_eb(f"Shin.{s}", lg["knee"], lg["ankle"], parent=eb_th, connect=True, bbone_segs=5, bbone_r=0.013)
+        _add_eb(f"Foot.{s}", lg["ankle"], lg["toe"], parent=eb_sh, connect=True, bbone_r=0.018)
+
+        eb_ikf = _add_eb(f"IK_Foot.{s}", lg["ankle"], (lg["ankle"][0], lg["ankle"][1] - 0.08, lg["ankle"][2]), parent=eb_root, deform=False, bbone_r=0.020)
+        eb_fheel = _add_eb(f"Foot_Heel.{s}", lg["heel_piv"], (lg["heel_piv"][0], lg["heel_piv"][1] - 0.05, 0.0), parent=eb_ikf, deform=False, bbone_r=0.012)
+        eb_froll = _add_eb(f"Foot_Roll.{s}", lg["ball_piv"], (lg["ball_piv"][0], lg["ball_piv"][1] - 0.04, 0.0), parent=eb_fheel, deform=False, bbone_r=0.012)
+        _add_eb(f"Ankle_IK_Target.{s}", lg["ankle"], (lg["ankle"][0], lg["ankle"][1], lg["ankle"][2] + 0.09), parent=eb_froll, deform=False, bbone_r=0.012)
+        _add_eb(f"Foot_Orient.{s}", lg["ankle"], lg["toe"], parent=eb_froll, deform=False, bbone_r=0.012)
+        _add_eb(f"Pole_Knee.{s}", lg["pole"], (lg["pole"][0], lg["pole"][1] - 0.08, lg["pole"][2]), parent=eb_root, deform=False, bbone_r=0.015)
+
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    # Configure Pose Mode defaults, IK constraints, auto-calibrated pole angles & stretch
+    pb = arm_obj.pose.bones
+    for pbone in pb:
+        pbone.rotation_mode = "XYZ"
+
+    def _calibrate_pole(upper_name, lower_name, desired_joint_pt, pole_con, test_bone_name=None, test_offset=None):
+        if test_bone_name and test_offset:
+            pb[test_bone_name].location = test_offset
+        best_ang, best_err = 0.0, 1e9
+        target_v = Vector(desired_joint_pt)
+        for deg in range(-180, 180, 15):
+            pole_con.pole_angle = math.radians(deg)
+            bpy.context.view_layer.update()
+            err = (arm_obj.matrix_world @ pb[upper_name].tail - target_v).length
+            if err < best_err:
+                best_err, best_ang = err, math.radians(deg)
+        base_deg = math.degrees(best_ang)
+        for sub in range(-15, 16):
+            cand = math.radians(max(-180.0, min(180.0, base_deg + sub)))
+            pole_con.pole_angle = cand
+            bpy.context.view_layer.update()
+            err = (arm_obj.matrix_world @ pb[upper_name].tail - target_v).length
+            if err < best_err:
+                best_err, best_ang = err, cand
+        pole_con.pole_angle = best_ang
+        if test_bone_name:
+            pb[test_bone_name].location = (0.0, 0.0, 0.0)
+        bpy.context.view_layer.update()
+
+    for s, sg in (("L", -1), ("R", 1)):
+        pb[f"Arm_Upper.{s}"].ik_stretch = 0.15
+        pb[f"Arm_Lower.{s}"].ik_stretch = 0.15
+        c_arm = pb[f"Arm_Lower.{s}"].constraints.new("IK")
+        c_arm.name = "IK"
+        c_arm.target = arm_obj
+        c_arm.subtarget = f"IK_Hand.{s}"
+        c_arm.pole_target = arm_obj
+        c_arm.pole_subtarget = f"Pole_Elbow.{s}"
+        c_arm.chain_count = 2
+        c_arm.use_stretch = True
+        _calibrate_pole(f"Arm_Upper.{s}", f"Arm_Lower.{s}", rest_arm[s]["el"], c_arm, f"IK_Hand.{s}", (0.0, 0.12, 0.14))
+
+        pb[f"Thigh.{s}"].ik_stretch = 0.04
+        pb[f"Shin.{s}"].ik_stretch = 0.04
+        c_leg = pb[f"Shin.{s}"].constraints.new("IK")
+        c_leg.name = "IK"
+        c_leg.target = arm_obj
+        c_leg.subtarget = f"Ankle_IK_Target.{s}"
+        c_leg.pole_target = arm_obj
+        c_leg.pole_subtarget = f"Pole_Knee.{s}"
+        c_leg.chain_count = 2
+        c_leg.use_stretch = True
+        # Calibrate knee pole WITH genuine squat compression so knees point strictly FORWARD (-Y) and NEVER cross!
+        _calibrate_pole(f"Thigh.{s}", f"Shin.{s}", (sg * 0.074, -0.18, 0.28), c_leg, "Pelvis", (0.0, -0.08, 0.0))
+
+        c_frot = pb[f"Foot.{s}"].constraints.new("COPY_ROTATION")
+        c_frot.name = "Foot_Orient_Copy"
+        c_frot.target = arm_obj
+        c_frot.subtarget = f"Foot_Orient.{s}"
+        c_frot.target_space = "WORLD"
+        c_frot.owner_space = "WORLD"
+
+    # Build Stick Arm & Stick Leg Tubes (flat shadeless #080709, NO Solidify outline, roots embedded 5-10% inside torso)
+    def _build_stick_tube(name, pts, weights_list, radius=0.0175, rad_segs=14, sub_per_seg=8):
+        samples = []
+        for si in range(len(pts) - 1):
+            p0, p1 = Vector(pts[si]), Vector(pts[si + 1])
+            w0, w1 = weights_list[si], weights_list[si + 1]
+            steps = sub_per_seg
+            for k in range(steps + (1 if si == len(pts) - 2 else 0)):
+                u = k / steps
+                pos = p0.lerp(p1, u)
+                # Blend bone weights smoothly
+                wmap = {}
+                for b, v in w0.items():
+                    wmap[b] = wmap.get(b, 0.0) + v * (1.0 - u)
+                for b, v in w1.items():
+                    wmap[b] = wmap.get(b, 0.0) + v * u
+                samples.append((pos, wmap))
+
+        bm_t = bmesh.new()
+        rings, vert_wmaps = [], []
+        for idx, (pos, wmap) in enumerate(samples):
+            if idx == 0:
+                tang = (samples[1][0] - samples[0][0]).normalized()
+            elif idx == len(samples) - 1:
+                tang = (samples[-1][0] - samples[-2][0]).normalized()
+            else:
+                tang = (samples[idx + 1][0] - samples[idx - 1][0]).normalized()
+            up_ref = Vector((0.0, 1.0, 0.0)) if abs(tang.y) < 0.9 else Vector((1.0, 0.0, 0.0))
+            n1 = tang.cross(up_ref).normalized()
+            n2 = tang.cross(n1).normalized()
+            ring = []
+            for r_i in range(rad_segs):
+                ang = 2.0 * math.pi * r_i / rad_segs
+                v_co = pos + (n1 * math.cos(ang) + n2 * math.sin(ang)) * radius
+                v = bm_t.verts.new(v_co)
+                ring.append(v)
+                vert_wmaps.append(wmap)
+            rings.append(ring)
+
+        for r_idx in range(len(rings) - 1):
+            for i in range(rad_segs):
+                inext = (i + 1) % rad_segs
+                bm_t.faces.new((rings[r_idx][i], rings[r_idx][inext], rings[r_idx + 1][inext], rings[r_idx + 1][i]))
+        bm_t.faces.new(list(reversed(rings[0])))
+        bm_t.faces.new(rings[-1])
+        bmesh.ops.recalc_face_normals(bm_t, faces=bm_t.faces)
+
+        m_t = bpy.data.meshes.new(pfx + name + "_M")
+        bm_t.to_mesh(m_t)
+        bm_t.free()
+        o_t = bpy.data.objects.new(pfx + name, m_t)
+        bpy.context.collection.objects.link(o_t)
+        o_t.data.materials.append(mat_stick_synced)
+        o_t.lineart.usage = "EXCLUDE"
+        set_smooth(o_t)
+        for v_i, wmap in enumerate(vert_wmaps):
+            for bname, wval in wmap.items():
+                if wval > 1e-4:
+                    vg = o_t.vertex_groups.get(bname) or o_t.vertex_groups.new(name=bname)
+                    vg.add([v_i], wval, "REPLACE")
+        mod_a = o_t.modifiers.new("Armature", "ARMATURE")
+        mod_a.object = arm_obj
+        mod_a.use_vertex_groups = True
+        mod_a.use_deform_preserve_volume = True
+        _reg_obj(o_t)
+        o_t.parent = arm_obj
+        move_to_col(o_t, col_limbs)
+        return o_t
+
+    hand_sphere_objs = {}
+    foot_meshes = []
+
     if ot == "renji_noragi":
-        leg_style, foot_style = "hakama_cargo", "jika_tabi"
+        foot_style = "jika_tabi"
     elif ot in ("spirit_sumi_robe", "spirit_futaai_robe"):
-        leg_style, foot_style = "spirit_robe_hem", "tabi_sandals"
-    elif ot == "samue_craft":
-        leg_style, foot_style = "samue_cropped", "jika_tabi"
-    elif ot == "happi_izakaya":
-        leg_style, foot_style = "hakama_cargo", "jika_tabi"
-    else:  # commuter_trench
-        leg_style, foot_style = "trousers_slim", "dress_shoes"
+        foot_style = "tabi_sandals"
+    elif ot in ("samue_craft", "happi_izakaya"):
+        foot_style = "jika_tabi"
+    else:
+        foot_style = "dress_shoes"
 
-    def build_noodle_leg(side, sx, p_up, p_lo, p_ft):
-        hip = (sx * 0.072, 0.002, 0.592)
-        knee = (sx * 0.074, -0.008, 0.312)
-        ankle = (sx * 0.074, 0.004, 0.042)
-        # Smooth curved noodle legs in #2B2230
-        make_curve_obj(f"Noodle_Thigh_{side}", [(*hip, 1.05), (sx * 0.073, -0.008, 0.452, 1.00), (*knee, 0.96)], 0.0185, mat_leg_noodle, col_limbs, parent_obj=p_up)
-        make_curve_obj(f"Noodle_Shin_{side}", [(*knee, 0.96), (sx * 0.074, 0.006, 0.190, 0.94), (*ankle, 0.85)], 0.0180, mat_leg_noodle, col_limbs, parent_obj=p_lo)
+    for s, sg in [("L", -1), ("R", 1)]:
+        ar = rest_arm[s]
+        _build_stick_tube(
+            f"Stick_Arm_{s}",
+            [ar["sh_in"], ar["sh"], ar["el"], ar["wr"]],
+            [
+                {"Chest": 1.0},
+                {f"Arm_Upper.{s}": 1.0},
+                {f"Arm_Upper.{s}": 0.5, f"Arm_Lower.{s}": 0.5},
+                {f"Arm_Lower.{s}": 1.0},
+            ],
+            radius=0.0175,
+            sub_per_seg=9,
+        )
+        # Uniform pure 3D Sphere hand parented directly to Hand.L/.R (360-deg round silhouette, NO Mitten_Thumb)
+        hs_obj = add_prim("sphere", f"Hand_Sphere_{s}", mat_mitten, col_limbs, ar["wr"], scale=(0.032, 0.032, 0.032), outline=(0.011, 0.76), parent_obj=arm_obj)
+        hs_obj.lineart.usage = "INCLUDE"
+        hs_obj["_bone_parent"] = f"Hand.{s}"
+        hand_sphere_objs[s] = hs_obj
+        if cfg.get("sumiKnuckle") and s == "R":
+            kd = add_prim("sphere", "Sumi_Knuckle_Dot", mat_sumi, col_limbs, (ar["wr"][0] + 0.014, ar["wr"][1] + 0.006, ar["wr"][2] + 0.025), scale=(0.010, 0.009, 0.007), parent_obj=arm_obj)
+            kd["_bone_parent"] = "Hand.R"
 
-        if leg_style == "hakama_cargo":
-            # Wide pleated cropped hakama-cargo shorts + ankle cinch + side cargo pocket
-            add_prim("cone", f"HakamaLeg_{side}", mat_kachi, col_limbs, (sx * 0.078, -0.002, 0.445), outline=(0.011, 0.72), parent_obj=p_up, r1=0.068, r2=0.050, d=0.310, seg=12)
-            # Cargo side pocket
-            add_prim("box", f"CargoPocket_{side}", mat_sumi, col_limbs, (sx * 0.132, -0.005, 0.425), scale=(0.022, 0.062, 0.078), outline=(0.006, 0.75), parent_obj=p_up)
-            # Ankle cinch band at hem (z=0.30) leaving noodle lower leg clearly visible
-            add_prim("cyl", f"HakamaCinch_{side}", mat_sumi, col_limbs, (sx * 0.074, -0.004, 0.298), outline=(0.007, 0.74), parent_obj=p_up, r=0.048, d=0.028, seg=14)
-        elif leg_style == "samue_cropped":
-            add_prim("cyl", f"SamuePant_{side}", mat_primary_matte, col_limbs, (sx * 0.074, -0.002, 0.420), outline=(0.010, 0.72), parent_obj=p_up, r=0.052, d=0.330, seg=16)
-        elif leg_style == "spirit_robe_hem":
-            # Flowing layered lower skirt hem around thighs/knees (with clean gap for ankles)
-            add_prim("cone", f"SpiritHem_{side}", mat_primary_matte, col_limbs, (sx * 0.075, -0.002, 0.395), outline=(0.010, 0.74), parent_obj=p_up, r1=0.072, r2=0.052, d=0.360, seg=14)
-        elif leg_style == "trousers_slim":
-            add_prim("cyl", f"TrouserUp_{side}", mat_secondary, col_limbs, (sx * 0.074, -0.002, 0.448), outline=(0.010, 0.74), parent_obj=p_up, r=0.042, d=0.275, seg=16)
-            add_prim("cyl", f"TrouserLo_{side}", mat_secondary, col_limbs, (sx * 0.074, -0.002, 0.185), outline=(0.010, 0.74), parent_obj=p_lo, r=0.036, d=0.255, seg=16)
+        lg = rest_leg[s]
+        ankle_in_shoe = (lg["ankle"][0], lg["ankle"][1], 0.026)
+        _build_stick_tube(
+            f"Stick_Leg_{s}",
+            [lg["hip_in"], lg["hip"], lg["knee"], ankle_in_shoe],
+            [
+                {"Pelvis": 1.0},
+                {f"Thigh.{s}": 1.0},
+                {f"Thigh.{s}": 0.5, f"Shin.{s}": 0.5},
+                {f"Shin.{s}": 1.0},
+            ],
+            radius=0.0175,
+            sub_per_seg=8,
+        )
 
-        # Footwear calibrated so lowest sole touches z = 0.000 cleanly!
-        yaw = math.radians(sx * 12)
+        # Low-profile footwear ONLY (ZERO trousers, ZERO hakama shorts, ZERO cargo pockets, ZERO tall tabi shafts/socks), sole bottom at exact z=0.000
+        yaw = math.radians(sg * 10)
+        fx, fy = lg["ankle"][0], lg["ankle"][1]
         if foot_style == "jika_tabi":
-            # Split-toe Jika-Tabi boots (Ai-iro canvas + visible split big toe + 3 brass kohaze clasps + rubber sole)
             tabi_mat = mat_primary if ot == "renji_noragi" else mat_kachi
-            # Shaft wrapping ankle
-            add_prim("cyl", f"TabiShaft_{side}", tabi_mat, col_limbs, (sx * 0.074, 0.002, 0.090), outline=(0.008, 0.75), parent_obj=p_lo, r=0.031, d=0.115, seg=16)
-            # Heel & midfoot
-            add_prim("sphere", f"TabiHeel_{side}", tabi_mat, col_limbs, (sx * 0.074, -0.005, 0.028), (0, 0, yaw), scale=(0.031, 0.036, 0.023), outline=(0.007, 0.75), parent_obj=p_ft)
-            # Split-toe lobes (big toe inner, rest outer) clearly reading from front & side
-            big_x = sx * 0.074 - sx * 0.014
-            oth_x = sx * 0.074 + sx * 0.012
-            add_prim("sphere", f"TabiBigToe_{side}", tabi_mat, col_limbs, (big_x, -0.056, 0.025), (0, 0, yaw), scale=(0.015, 0.038, 0.019), outline=(0.006, 0.75), parent_obj=p_ft)
-            add_prim("sphere", f"TabiOtherToes_{side}", tabi_mat, col_limbs, (oth_x, -0.052, 0.025), (0, 0, yaw), scale=(0.021, 0.038, 0.019), outline=(0.006, 0.75), parent_obj=p_ft)
-            # Grounded rubber sole (bottom at z=0.000)
-            add_prim("box", f"TabiSole_{side}", mat_sumi, col_limbs, (sx * 0.074, -0.032, 0.007), (0, 0, yaw), scale=(0.062, 0.132, 0.014), parent_obj=p_ft)
-            # 3 brass kohaze clasps on inner ankle
-            inner_x = sx * 0.074 - sx * 0.030
-            for k_i, kz in enumerate([0.062, 0.088, 0.114]):
-                add_prim("box", f"Kohaze_{side}_{k_i}", mat_brass, col_limbs, (inner_x, 0.004, kz), scale=(0.008, 0.012, 0.012), parent_obj=p_lo)
+            f1 = add_prim("sphere", f"TabiHeel_{s}", tabi_mat, col_limbs, (fx, fy - 0.006, 0.025), (0, 0, yaw), scale=(0.028, 0.034, 0.018), outline=(0.008, 0.76), parent_obj=arm_obj)
+            f2 = add_prim("sphere", f"TabiBigToe_{s}", tabi_mat, col_limbs, (fx - sg * 0.013, -0.054, 0.024), (0, 0, yaw), scale=(0.014, 0.036, 0.016), outline=(0.008, 0.76), parent_obj=arm_obj)
+            f3 = add_prim("sphere", f"TabiOtherToes_{s}", tabi_mat, col_limbs, (fx + sg * 0.012, -0.050, 0.024), (0, 0, yaw), scale=(0.019, 0.036, 0.016), outline=(0.008, 0.76), parent_obj=arm_obj)
+            f4 = add_prim("box", f"TabiSole_{s}", mat_sumi, col_limbs, (fx, -0.030, 0.007), (0, 0, yaw), scale=(0.058, 0.128, 0.014), parent_obj=arm_obj)
+            for fo in (f1, f2, f3, f4):
+                fo.lineart.usage = "INCLUDE"
+                fo["_bone_parent"] = f"Foot.{s}"
+                foot_meshes.append(fo)
         elif foot_style == "tabi_sandals":
-            # Crisp white tabi socks + wooden geta/waraji sandals grounded at z=0.000
-            add_prim("cyl", f"TabiSock_{side}", mat_shironeri, col_limbs, (sx * 0.074, 0.002, 0.072), outline=(0.006, 0.75), parent_obj=p_lo, r=0.026, d=0.078, seg=14)
-            add_prim("sphere", f"TabiToe_{side}", mat_shironeri, col_limbs, (sx * 0.074, -0.030, 0.026), (0, 0, yaw), scale=(0.030, 0.058, 0.019), outline=(0.006, 0.75), parent_obj=p_ft)
-            add_prim("box", f"GetaSole_{side}", mat_bamboo, col_limbs, (sx * 0.074, -0.028, 0.008), (0, 0, yaw), scale=(0.064, 0.128, 0.016), outline=(0.005, 0.75), parent_obj=p_ft)
-            add_prim("torus", f"GetaStrap_{side}", mat_shu, col_limbs, (sx * 0.074, -0.022, 0.028), (math.radians(52), 0, yaw), outline=(0.004, 0.75), parent_obj=p_ft, maj=0.026, min=0.006)
-        else:  # dress_shoes
-            add_prim("sphere", f"DressShoe_{side}", mat_kachi, col_limbs, (sx * 0.074, -0.032, 0.025), (0, 0, yaw), scale=(0.032, 0.066, 0.021), outline=(0.007, 0.75), parent_obj=p_ft)
-            add_prim("box", f"DressSole_{side}", mat_sumi, col_limbs, (sx * 0.074, -0.030, 0.007), (0, 0, yaw), scale=(0.058, 0.128, 0.014), parent_obj=p_ft)
-
-    build_noodle_arm("L", pose["shoulderL"], pose["elbowL"], pose["handL"], piv_armUpperL, piv_armLowerL, piv_handL)
-    build_noodle_arm("R", pose["shoulderR"], pose["elbowR"], pose["handR"], piv_armUpperR, piv_armLowerR, piv_handR)
-    build_noodle_leg("L", -1, piv_legUpperL, piv_legLowerL, piv_footL)
-    build_noodle_leg("R",  1, piv_legUpperR, piv_legLowerR, piv_footR)
+            f1 = add_prim("sphere", f"TabiToe_{s}", mat_shironeri, col_limbs, (fx, -0.028, 0.026), (0, 0, yaw), scale=(0.028, 0.056, 0.016), outline=(0.008, 0.76), parent_obj=arm_obj)
+            f2 = add_prim("box", f"GetaSole_{s}", mat_bamboo, col_limbs, (fx, -0.026, 0.008), (0, 0, yaw), scale=(0.062, 0.124, 0.016), parent_obj=arm_obj)
+            f3 = add_prim("torus", f"GetaStrap_{s}", mat_shu, col_limbs, (fx, -0.020, 0.027), (math.radians(52), 0, yaw), outline=(0.006, 0.76), parent_obj=arm_obj, maj=0.025, min=0.006)
+            for fo in (f1, f2, f3):
+                fo.lineart.usage = "INCLUDE"
+                fo["_bone_parent"] = f"Foot.{s}"
+                foot_meshes.append(fo)
+        else:
+            f1 = add_prim("sphere", f"DressShoe_{s}", mat_kachi, col_limbs, (fx, -0.030, 0.025), (0, 0, yaw), scale=(0.029, 0.064, 0.017), outline=(0.008, 0.76), parent_obj=arm_obj)
+            f2 = add_prim("box", f"DressSole_{s}", mat_sumi, col_limbs, (fx, -0.028, 0.007), (0, 0, yaw), scale=(0.056, 0.124, 0.014), parent_obj=arm_obj)
+            for fo in (f1, f2):
+                fo.lineart.usage = "INCLUDE"
+                fo["_bone_parent"] = f"Foot.{s}"
+                foot_meshes.append(fo)
 
     # ----------------------------------------------------------------
     # 5G. DETAIL OUTFIT BERLAPIS (OMAGATOKI CAST)
@@ -1656,75 +2028,130 @@ def build_character(preset_key, override=None, location=(0.0, 0.0, 0.0), rot_z=0
             make_curve_obj(f"Trench_Lapel_{s}", lap, 0.013, mat_primary_matte, col_body, parent_obj=piv_torso)
 
     # ----------------------------------------------------------------
-    # 5H. HERO PROPS (KYŌ-CHŌCHIN UNLIT/LIT, KITSUNEBI, FUDE, UCHIWA, KASA)
+    # 5H. HERO PROPS (STANDALONE KYŌ-CHŌCHIN + GRIP POINTS, KITSUNEBI, FUDE, UCHIWA, KASA)
     # ----------------------------------------------------------------
     hp = cfg["handprop"]
-    hx, hy, hz = pose["handR"]
+    chochin_root = None
+    chochin_hinge = None
+    grip_L = None
+    grip_R = None
+    lantern_light = None
+    chochin_body_mat = None
+    lantern_meshes = []
 
     def build_kyo_chochin(center, is_lit=False):
-        # Placed cleanly in front of Renji's hands (no torso clipping)
-        lan_p = make_pivot("KyoChochin_Pivot", center, piv_torso)
-        body_mat = mat_washi_lit if is_lit else mat_shironeri
+        nonlocal chochin_root, chochin_hinge, grip_L, grip_R, lantern_light, chochin_body_mat
+        # Bottom-origin Empty (min_z = 0.000 on Chochin_BotGawa bottom rim!)
+        lan_root = bpy.data.objects.new(f"{pfx}KyoChochin_Root", None)
+        lan_root.location = (center[0], center[1], center[2] - 0.128)
+        col_limbs.objects.link(lan_root)
+        _reg_obj(lan_root)
+        chochin_root = lan_root
+
+        body_mat = make_chochin_paper_mat(pfx + "Mat_Chochin_Paper", is_lit=is_lit)
+        chochin_body_mat = body_mat
         ring_mat = mat_shu if is_lit else mat_sumi
-        # Washi lantern body (slightly barrelled cylinder)
-        add_prim("cyl", "Chochin_Body", body_mat, col_limbs, (0, 0, 0), outline=(0.011, 0.74), parent_obj=lan_p, local_to_parent=True, r=0.092, d=0.220, seg=24)
-        # Black-lacquer / Shu-iro gawa rings top & bottom
-        add_prim("cyl", "Chochin_TopGawa", ring_mat, col_limbs, (0, 0, 0.115), outline=(0.009, 0.74), parent_obj=lan_p, local_to_parent=True, r=0.078, d=0.026, seg=22)
-        add_prim("cyl", "Chochin_BotGawa", ring_mat, col_limbs, (0, 0, -0.115), outline=(0.009, 0.74), parent_obj=lan_p, local_to_parent=True, r=0.078, d=0.026, seg=22)
-        add_prim("torus", "Chochin_TrimT", mat_shu, col_limbs, (0, 0, 0.102), parent_obj=lan_p, local_to_parent=True, maj=0.088, min=0.006)
-        add_prim("torus", "Chochin_TrimB", mat_shu, col_limbs, (0, 0, -0.102), parent_obj=lan_p, local_to_parent=True, maj=0.088, min=0.006)
-        # Fine horizontal bamboo takehigo ribs
+        b1 = add_prim("cyl", "Chochin_Body", body_mat, col_limbs, (0, 0, 0.128), outline=(0.011, 0.74), parent_obj=lan_root, local_to_parent=True, r=0.092, d=0.220, seg=24)
+        b2 = add_prim("cyl", "Chochin_TopGawa", ring_mat, col_limbs, (0, 0, 0.241), outline=(0.009, 0.74), parent_obj=lan_root, local_to_parent=True, r=0.078, d=0.026, seg=22)
+        b3 = add_prim("cyl", "Chochin_BotGawa", ring_mat, col_limbs, (0, 0, 0.013), outline=(0.009, 0.74), parent_obj=lan_root, local_to_parent=True, r=0.078, d=0.026, seg=22)
+        b4 = add_prim("torus", "Chochin_TrimT", mat_shu, col_limbs, (0, 0, 0.228), parent_obj=lan_root, local_to_parent=True, maj=0.088, min=0.006)
+        b5 = add_prim("torus", "Chochin_TrimB", mat_shu, col_limbs, (0, 0, 0.026), parent_obj=lan_root, local_to_parent=True, maj=0.088, min=0.006)
+        lantern_meshes.extend([b1, b2, b3, b4, b5])
         for r_idx, rz in enumerate([-0.068, -0.034, 0.0, 0.034, 0.068]):
-            add_prim("torus", f"Chochin_Rib_{r_idx}", mat_bamboo if not is_lit else mat_gold_spirit, col_limbs, (0, 0, rz), parent_obj=lan_p, local_to_parent=True, maj=0.0925, min=0.003)
-        # Bold black-ink sumi flame crest on front (-Y) of washi skin
-        add_prim("sphere", "Chochin_CrestBase", mat_ink, col_limbs, (0, -0.092, -0.008), scale=(0.028, 0.008, 0.038), parent_obj=lan_p, local_to_parent=True)
-        add_prim("cone", "Chochin_CrestTip", mat_ink, col_limbs, (0, -0.092, 0.032), scale=(1.0, 0.35, 1.0), parent_obj=lan_p, local_to_parent=True, r1=0.022, r2=0.002, d=0.042, seg=12)
-        # Arched bamboo handle / hoop above top gawa
-        hoop_pts = [(0.065 * math.cos(a), 0.0, 0.125 + 0.072 * math.sin(a), 1.0) for a in [i / 12.0 * math.pi for i in range(13)]]
-        make_curve_obj("Chochin_Hoop", hoop_pts, 0.0065, mat_bamboo, col_limbs, outline=(0.004, 0.78), parent_obj=lan_p, local_to_parent=True)
+            rb = add_prim("torus", f"Chochin_Rib_{r_idx}", mat_bamboo if not is_lit else mat_gold_spirit, col_limbs, (0, 0, 0.128 + rz), parent_obj=lan_root, local_to_parent=True, maj=0.0925, min=0.003)
+            lantern_meshes.append(rb)
+        c1 = add_prim("sphere", "Chochin_CrestBase", mat_ink, col_limbs, (0, -0.092, 0.120), scale=(0.028, 0.008, 0.038), parent_obj=lan_root, local_to_parent=True)
+        c2 = add_prim("cone", "Chochin_CrestTip", mat_ink, col_limbs, (0, -0.092, 0.160), scale=(1.0, 0.35, 1.0), parent_obj=lan_root, local_to_parent=True, r1=0.022, r2=0.002, d=0.042, seg=12)
+        lantern_meshes.extend([c1, c2])
+
+        # Hinged bamboo hoop handle at top gawa rim (flops 2-3 frames after floor impact)
+        hinge = bpy.data.objects.new(f"{pfx}Chochin_Hoop_Hinge", None)
+        hinge.location = (0.0, 0.0, 0.252)
+        hinge.parent = lan_root
+        col_limbs.objects.link(hinge)
+        _reg_obj(hinge)
+        chochin_hinge = hinge
+        hoop_pts = [(0.065 * math.cos(a), 0.0, 0.072 * math.sin(a), 1.0) for a in [i / 12.0 * math.pi for i in range(13)]]
+        hp_obj = make_curve_obj("Chochin_Hoop", hoop_pts, 0.0065, mat_bamboo, col_limbs, outline=(0.004, 0.78), parent_obj=hinge, local_to_parent=True, force_mesh=True)
+        lantern_meshes.append(hp_obj)
+
+        # Strict Grip Points for Left & Right Hands
+        gL = bpy.data.objects.new(f"{pfx}Grip_Point.L", None)
+        gL.location = (-0.118, -0.005, 0.128)
+        gL.parent = lan_root
+        col_limbs.objects.link(gL)
+        _reg_obj(gL)
+        grip_L = gL
+
+        gR = bpy.data.objects.new(f"{pfx}Grip_Point.R", None)
+        gR.location = (0.118, -0.005, 0.128)
+        gR.parent = lan_root
+        col_limbs.objects.link(gR)
+        _reg_obj(gR)
+        grip_R = gR
+
+        # Internal Lantern Light for impact flicker & glow
+        ldata = bpy.data.lights.new(f"{pfx}Lantern_Flicker_L", type="POINT")
+        ldata.color = (1.0, 0.62, 0.18)
+        ldata.energy = 18.0 if is_lit else 0.0
+        ldata.shadow_soft_size = 0.08
+        lobj = bpy.data.objects.new(f"{pfx}Lantern_Flicker_Light", ldata)
+        lobj.location = (0.0, -0.02, 0.128)
+        lobj.parent = lan_root
+        col_rig.objects.link(lobj)
+        _reg_obj(lobj)
+        lantern_light = lobj
 
     if hp == "kyo_chochin_unlit":
         build_kyo_chochin((0.0, -0.325, 0.840), is_lit=False)
     elif hp == "kyo_chochin_lit":
         build_kyo_chochin((0.0, -0.345, 0.890), is_lit=True)
     elif hp == "kitsunebi_lantern":
-        # Bamboo pole angled outward-forward + glowing Yamabuki-iro kitsunebi lantern clear of torso
-        pp = make_pivot("KitsuneLantern_Pivot", (hx, hy, hz), piv_handR)
+        wr_r = rest_arm["R"]["wr"]
+        pp = make_pivot("KitsuneLantern_Pivot", wr_r, arm_obj)
+        pp["_bone_parent"] = "Hand.R"
         make_curve_obj("SpiritPole", [(0.0, 0.05, -0.08, 0.9), (0.05, -0.08, 0.10, 1.0), (0.09, -0.22, 0.28, 0.85)], 0.008, mat_bamboo, col_limbs, outline=(0.004, 0.78), parent_obj=pp, local_to_parent=True)
         make_curve_obj("SpiritCord", [(0.09, -0.22, 0.28, 1.0), (0.09, -0.22, 0.16, 1.0)], 0.0035, mat_shu, col_limbs, parent_obj=pp, local_to_parent=True)
         add_prim("cyl", "Kitsunebi_Lantern", mat_kitsunebi, col_limbs, (0.09, -0.22, 0.06), outline=(0.009, 0.75), parent_obj=pp, local_to_parent=True, r=0.064, d=0.145, seg=20)
         add_prim("cyl", "Kitsunebi_CapT", mat_sumi, col_limbs, (0.09, -0.22, 0.136), parent_obj=pp, local_to_parent=True, r=0.056, d=0.016, seg=18)
         add_prim("cyl", "Kitsunebi_CapB", mat_sumi, col_limbs, (0.09, -0.22, -0.016), parent_obj=pp, local_to_parent=True, r=0.056, d=0.016, seg=18)
     elif hp == "kitsunebi_orb":
-        op = make_pivot("KitsunebiOrb_Pivot", (hx, hy - 0.030, hz + 0.075), piv_handR)
+        wr_r = rest_arm["R"]["wr"]
+        op = make_pivot("KitsunebiOrb_Pivot", (wr_r[0], wr_r[1] - 0.030, wr_r[2] + 0.075), arm_obj)
+        op["_bone_parent"] = "Hand.R"
         add_prim("sphere", "Kitsunebi_Orb", mat_kitsunebi, col_limbs, (0, 0, 0), scale=(0.058, 0.058, 0.068), outline=(0.007, 0.75), parent_obj=op, local_to_parent=True)
         add_prim("torus", "Kitsunebi_OrbRing", mat_shu, col_limbs, (0, 0, 0), (0.5, 0.4, 0.0), parent_obj=op, local_to_parent=True, maj=0.074, min=0.005)
     elif hp == "fude_brush":
-        fp_p = make_pivot("Fude_Pivot", (hx, hy - 0.025, hz + 0.035), piv_handR)
+        wr_r = rest_arm["R"]["wr"]
+        fp_p = make_pivot("Fude_Pivot", (wr_r[0], wr_r[1] - 0.025, wr_r[2] + 0.035), arm_obj)
+        fp_p["_bone_parent"] = "Hand.R"
         fp_p.rotation_euler = (math.radians(-22), math.radians(10), 0.0)
         add_prim("cyl", "Fude_Shaft", mat_bamboo, col_limbs, (0, 0, 0.01), outline=(0.005, 0.78), parent_obj=fp_p, local_to_parent=True, r=0.009, d=0.220, seg=12)
         add_prim("cone", "Fude_Tip", mat_ink, col_limbs, (0, 0, 0.135), outline=(0.004, 0.78), parent_obj=fp_p, local_to_parent=True, r1=0.012, r2=0.001, d=0.042, seg=12)
     elif hp == "uchiwa_fan":
-        up = make_pivot("Uchiwa_Pivot", (hx, hy - 0.035, hz + 0.085), piv_handR)
+        wr_r = rest_arm["R"]["wr"]
+        up = make_pivot("Uchiwa_Pivot", (wr_r[0], wr_r[1] - 0.035, wr_r[2] + 0.085), arm_obj)
+        up["_bone_parent"] = "Hand.R"
         up.rotation_euler = (math.radians(-12), math.radians(-15), 0.0)
         add_prim("cyl", "Uchiwa_Handle", mat_bamboo, col_limbs, (0, 0, -0.07), outline=(0.005, 0.78), parent_obj=up, local_to_parent=True, r=0.008, d=0.110, seg=10)
         add_prim("cyl", "Uchiwa_Disc", mat_shironeri, col_limbs, (0, 0, 0.05), (math.pi / 2, 0, 0), scale=(1.0, 1.0, 1.12), outline=(0.008, 0.75), parent_obj=up, local_to_parent=True, r=0.088, d=0.010, seg=24)
         add_prim("sphere", "Uchiwa_Mark", mat_shu, col_limbs, (0, -0.006, 0.05), scale=(0.032, 0.005, 0.040), parent_obj=up, local_to_parent=True)
     elif hp == "vinyl_kasa":
-        # Classic Japanese translucent vinyl umbrella held comfortably ABOVE head (zero head clipping)
-        kp = make_pivot("Kasa_Pivot", (hx + 0.04, hy, hz), piv_handR)
+        wr_r = rest_arm["R"]["wr"]
+        wr_l = rest_arm["L"]["wr"]
+        kp = make_pivot("Kasa_Pivot", (wr_r[0] + 0.04, wr_r[1], wr_r[2]), arm_obj)
+        kp["_bone_parent"] = "Hand.R"
         kp.rotation_euler = (math.radians(6), math.radians(-14), 0.0)
         add_prim("cyl", "Kasa_Shaft", mat_shironeri, col_limbs, (0, 0, 0.36), outline=(0.004, 0.78), parent_obj=kp, local_to_parent=True, r=0.007, d=0.920, seg=10)
         add_prim("torus", "Kasa_JHandle", mat_shironeri, col_limbs, (0, 0.025, -0.095), (0, math.pi / 2, 0), outline=(0.004, 0.78), parent_obj=kp, local_to_parent=True, maj=0.026, min=0.007)
         add_prim("cone", "Kasa_Canopy", mat_vinyl_kasa, col_limbs, (0, 0, 0.78), outline=(0.008, 0.75), parent_obj=kp, local_to_parent=True, r1=0.350, r2=0.020, d=0.160, seg=12)
         add_prim("cyl", "Kasa_Tip", mat_sumi, col_limbs, (0, 0, 0.875), parent_obj=kp, local_to_parent=True, r=0.009, d=0.045, seg=10)
-        # Briefcase in left hand
-        lx_h, ly_h, lz_h = pose["handL"]
-        bp = make_pivot("Briefcase_Pivot", (lx_h - 0.02, ly_h, lz_h - 0.085), piv_handL)
+        bp = make_pivot("Briefcase_Pivot", (wr_l[0] - 0.02, wr_l[1], wr_l[2] - 0.085), arm_obj)
+        bp["_bone_parent"] = "Hand.L"
         add_prim("box", "Briefcase_Body", mat_secondary, col_limbs, (0, 0, 0), scale=(0.068, 0.235, 0.165), outline=(0.009, 0.75), parent_obj=bp, local_to_parent=True)
         add_prim("torus", "Briefcase_Handle", mat_sumi, col_limbs, (0, 0, 0.092), (0, math.pi / 2, 0), parent_obj=bp, local_to_parent=True, maj=0.042, min=0.008)
 
-    # Flowing gold/vermilion back spirit ribbons (kitsune cast)
+    # Flowing gold/vermilion back spirit ribbons (kitsune cast -> skinned with torso!)
     if cfg.get("backprop") == "spirit_ribbon":
         for s, sg in [("L", -1), ("R", 1)]:
             rb_pts = [
@@ -1733,16 +2160,193 @@ def build_character(preset_key, override=None, location=(0.0, 0.0, 0.0), rot_z=0
                 (sg * 0.24, 0.30, 0.64, 0.9),
                 (sg * 0.16, 0.36, 0.44, 0.4),
             ]
-            make_curve_obj(f"Spirit_BackRibbon_{s}", rb_pts, 0.015, mat_gold_spirit, col_back, outline=(0.005, 0.75), parent_obj=piv_torso)
+            make_curve_obj(f"Spirit_BackRibbon_{s}", rb_pts, 0.015, mat_gold_spirit, col_back, outline=(0.005, 0.75), parent_obj=piv_torso, force_mesh=True)
 
-    # Apply final scale, rotation and grounded location on Character_25D_Root
-    root.scale = (h_scale, h_scale, h_scale)
+    # Skin all Torso meshes & outlines & sleeveless outfits to Pelvis/Spine_1/Spine_2/Chest
+    def _skin_torso_mesh(obj):
+        if obj.type != "MESH":
+            return
+        # Analytical root-space transform relative to Armature at unit rest (safe even in excluded view-layer collections!)
+        mw = piv_torso.matrix_basis @ obj.matrix_parent_inverse @ obj.matrix_basis
+        if (mw.translation.length > 1e-6) or (mw.to_3x3() != Matrix.Identity(3)):
+            obj.data.transform(mw)
+        for bname in ("Pelvis", "Spine_1", "Spine_2", "Chest"):
+            if bname not in obj.vertex_groups:
+                obj.vertex_groups.new(name=bname)
+        vg_p = obj.vertex_groups["Pelvis"]
+        vg_s1 = obj.vertex_groups["Spine_1"]
+        vg_s2 = obj.vertex_groups["Spine_2"]
+        vg_ch = obj.vertex_groups["Chest"]
+        for v in obj.data.vertices:
+            z = v.co.z
+            if z <= 0.68:
+                vg_p.add([v.index], 1.0, "REPLACE")
+            elif z < 0.76:
+                u = 0.5 - 0.5 * math.cos(math.pi * (z - 0.68) / 0.08)
+                vg_p.add([v.index], 1.0 - u, "REPLACE")
+                vg_s1.add([v.index], u, "REPLACE")
+            elif z <= 0.84:
+                vg_s1.add([v.index], 1.0, "REPLACE")
+            elif z < 0.92:
+                u = 0.5 - 0.5 * math.cos(math.pi * (z - 0.84) / 0.08)
+                vg_s1.add([v.index], 1.0 - u, "REPLACE")
+                vg_s2.add([v.index], u, "REPLACE")
+            elif z <= 0.99:
+                vg_s2.add([v.index], 1.0, "REPLACE")
+            elif z < 1.06:
+                u = 0.5 - 0.5 * math.cos(math.pi * (z - 0.99) / 0.07)
+                vg_s2.add([v.index], 1.0 - u, "REPLACE")
+                vg_ch.add([v.index], u, "REPLACE")
+            else:
+                vg_ch.add([v.index], 1.0, "REPLACE")
+        obj.parent = arm_obj
+        obj.matrix_parent_inverse = Matrix.Identity(4)
+        obj.location = (0.0, 0.0, 0.0)
+        obj.rotation_euler = (0.0, 0.0, 0.0)
+        obj.scale = (1.0, 1.0, 1.0)
+        mod_a = obj.modifiers.new("Armature", "ARMATURE")
+        mod_a.object = arm_obj
+        mod_a.use_vertex_groups = True
+        mod_a.use_deform_preserve_volume = True
+        # Ensure Armature runs BEFORE Solidify outlines (no bpy.ops needed even in excluded view layer collections)
+        if len(obj.modifiers) > 1:
+            obj.modifiers.move(len(obj.modifiers) - 1, 0)
+
+    for tobj in list(torso_skin_objs):
+        _skin_torso_mesh(tobj)
+
+    # Bake h_scale cleanly into bones, meshes, curves, and pivots BEFORE final placement so arm_obj.scale == (1,1,1)
+    if abs(h_scale - 1.0) > 1e-6:
+        bpy.context.view_layer.objects.active = arm_obj
+        bpy.ops.object.mode_set(mode="EDIT")
+        for eb in arm_data.edit_bones:
+            eb.head = eb.head * h_scale
+            eb.tail = eb.tail * h_scale
+            eb.bbone_x *= h_scale
+            eb.bbone_z *= h_scale
+        bpy.ops.object.mode_set(mode="OBJECT")
+
+        scaled_meshes = set()
+        scaled_curves = set()
+        for o in created_objs:
+            if o is piv_torso:
+                continue
+            if o.type == "MESH" and o.data not in scaled_meshes:
+                o.data.transform(Matrix.Scale(h_scale, 4))
+                scaled_meshes.add(o.data)
+            elif o.type == "CURVE" and o.data not in scaled_curves:
+                for sp_c in o.data.splines:
+                    for pt in sp_c.points:
+                        pt.co.x *= h_scale; pt.co.y *= h_scale; pt.co.z *= h_scale
+                    for bpt in sp_c.bezier_points:
+                        bpt.co *= h_scale; bpt.handle_left *= h_scale; bpt.handle_right *= h_scale
+                o.data.bevel_depth *= h_scale
+                scaled_curves.add(o.data)
+            for mod in o.modifiers:
+                if mod.type == "SOLIDIFY":
+                    mod.thickness *= h_scale
+            if o.location.length > 0.0:
+                o.location = o.location * h_scale
+            if o.parent is not None and o.parent is not root and o.parent is not arm_obj:
+                mpi = o.matrix_parent_inverse.copy()
+                mpi.translation = mpi.translation * h_scale
+                o.matrix_parent_inverse = mpi
+
+    # Re-apply exact BONE parenting for Head, Hand Spheres, Footwear & Hand Props cleanly at baked rest scale
+    def _bind_bone_parent(obj, bone_name):
+        bpy.context.view_layer.update()
+        pbone = arm_obj.pose.bones[bone_name]
+        bone_tip_mat = arm_obj.matrix_world @ pbone.matrix @ Matrix.Translation((0.0, pbone.bone.length, 0.0))
+        obj.parent = arm_obj
+        obj.parent_type = "BONE"
+        obj.parent_bone = bone_name
+        obj.matrix_parent_inverse = bone_tip_mat.inverted()
+
+    piv_head.parent = arm_obj
+    bpy.context.view_layer.update()
+    _bind_bone_parent(piv_head, "Head")
+
+    for o in created_objs:
+        bp = o.get("_bone_parent")
+        if bp:
+            _bind_bone_parent(o, bp)
+
+    # Register character meshes in GP_Outline_Targets (excluding Stick_Arm/Leg to prevent double outlines)
+    col_gp_targets = cols.get("GP_Outline_Targets") or bpy.data.collections.get("GP_Outline_Targets")
+    _gp_include_tokens = (
+        "NG_Head", "NG_Hair", "WolfBang_", "WolfSide_", "WolfNape_", "KMask_", "Hachimaki_",
+        "Torso_Base", "Noragi_Body", "MockNeck_Collar", "Tenugui_Drape", "Hakama_Pelvis",
+        "Maekake_Apron", "Maekake_CordTop", "Maekake_CordBot", "Spirit_Skirt", "Spirit_Obi",
+        "Spirit_Collar", "Samue_", "Happi_", "Trench_", "Hand_Sphere_",
+        "TabiHeel_", "TabiBigToe_", "TabiOtherToes_", "TabiToe_", "GetaSole_", "GetaStrap_",
+        "DressShoe_", "DressSole_",
+    )
+    for o in created_objs:
+        if o.type != "MESH":
+            continue
+        if o.name.startswith(pfx + "Stick_Arm_") or o.name.startswith(pfx + "Stick_Leg_"):
+            o.lineart.usage = "EXCLUDE"
+            if col_gp_targets and o.name in col_gp_targets.objects:
+                col_gp_targets.objects.unlink(o)
+        elif any(tok in o.name for tok in _gp_include_tokens) and not o.name.endswith(("_Outline", "_Holdout", "_Seam", "_WaistSeam")):
+            o.lineart.usage = "INCLUDE"
+            if col_gp_targets and o.name not in col_gp_targets.objects:
+                col_gp_targets.objects.link(o)
+
+    # Apply preset hand IK target pose in Pose Mode (matches character preset cleanly while keeping rest Armature neutral A-pose!)
+    bpy.context.view_layer.update()
+    for s in ("L", "R"):
+        target_wr = Vector(pose[f"hand{s}"]) * h_scale
+        rest_wr = Vector(rest_arm[s]["wr"]) * h_scale
+        pb[f"IK_Hand.{s}"].location = Vector((target_wr.x - rest_wr.x, -(target_wr.y - rest_wr.y), -(target_wr.z - rest_wr.z)))
+        #Wait: map arm_obj-space offset to IK_Hand rest bone local frame cleanly via matrix math!
+        rest_m = pb[f"IK_Hand.{s}"].bone.matrix_local
+        pb[f"IK_Hand.{s}"].location = (rest_m.to_3x3().inverted()) @ (target_wr - rest_wr)
+        # Subtle elbow pole tweak per preset
+        target_el = Vector(pose[f"elbow{s}"]) * h_scale
+        pole_goal = target_el + (target_el - (Vector(pose[f"shoulder{s}"]) * h_scale).lerp(target_wr, 0.5)).normalized() * (0.35 * h_scale)
+        rest_pm = pb[f"Pole_Elbow.{s}"].bone.matrix_local
+        pb[f"Pole_Elbow.{s}"].location = (rest_pm.to_3x3().inverted()) @ (pole_goal - Vector(rest_arm[s]["pole"]) * h_scale)
+
+    # Place Character_25D_Root in world space (arm_obj.scale == (1,1,1))
+    root.scale = (1.0, 1.0, 1.0)
     root.rotation_euler = (0.0, 0.0, rot_z)
     root.location = location
+    bpy.context.view_layer.update()
+
+    # If Kyo-Chochin is present, attach it cleanly in world space + bind CHILD_OF constraints
+    chochin_con_chest = None
+    grip_cons = {}
+    if chochin_root is not None:
+        bpy.context.view_layer.update()
+        # Attach KyoChochin_Root to Chest via CHILD_OF (inverse_matrix maps Chest -> root frame so local offset works cleanly!)
+        cc = chochin_root.constraints.new("CHILD_OF")
+        cc.name = "Follow_Chest"
+        cc.target = arm_obj
+        cc.subtarget = "Chest"
+        p_ch = pb["Chest"]
+        ch_w = arm_obj.matrix_world @ p_ch.matrix
+        cc.inverse_matrix = ch_w.inverted() @ root.matrix_world
+
+        # Attach IK_Hand.L & IK_Hand.R to Grip_Point.L & Grip_Point.R via CHILD_OF (<0.015m strict lock)
+        for s, g_pt in [("L", grip_L), ("R", grip_R)]:
+            c_gp = pb[f"IK_Hand.{s}"].constraints.new("CHILD_OF")
+            c_gp.name = f"Grip_Chochin_{s}"
+            c_gp.target = g_pt
+            c_gp.inverse_matrix = pb[f"IK_Hand.{s}"].bone.matrix_local.inverted()
+            # Zero IK_Hand local location while CHILD_OF is active so bone head sits directly on Grip_Point!
+            pb[f"IK_Hand.{s}"].location = (0.0, 0.0, 0.0)
+            grip_cons[s] = c_gp
+        chochin_con_chest = cc
+        bpy.context.view_layer.update()
 
     return {
         "root": root,
+        "armature": arm_obj,
         "cfg": cfg,
+        "h_scale": h_scale,
+        "rest_arm": rest_arm,
+        "rest_leg": rest_leg,
         "piv_torso": piv_torso,
         "piv_head": piv_head,
         "piv_browL": piv_browL,
@@ -1753,21 +2357,20 @@ def build_character(preset_key, override=None, location=(0.0, 0.0, 0.0), rot_z=0
         "piv_pupilL": piv_pupilL,
         "piv_pupilR": piv_pupilR,
         "piv_mouth": piv_mouth,
-        "piv_armUpperL": piv_armUpperL,
-        "piv_armLowerL": piv_armLowerL,
-        "piv_handL": piv_handL,
-        "piv_armUpperR": piv_armUpperR,
-        "piv_armLowerR": piv_armLowerR,
-        "piv_handR": piv_handR,
-        "piv_legUpperL": piv_legUpperL,
-        "piv_legLowerL": piv_legLowerL,
-        "piv_footL": piv_footL,
-        "piv_legUpperR": piv_legUpperR,
-        "piv_legLowerR": piv_legLowerR,
-        "piv_footR": piv_footR,
         "eye_open_objs": eye_open_objs,
         "eye_blink_objs": eye_blink_objs,
         "viseme_groups": viseme_groups,
+        "hand_spheres": hand_sphere_objs,
+        "foot_meshes": foot_meshes,
+        "chochin_root": chochin_root,
+        "chochin_hinge": chochin_hinge,
+        "grip_L": grip_L,
+        "grip_R": grip_R,
+        "lantern_light": lantern_light,
+        "lantern_body_mat": chochin_body_mat,
+        "lantern_meshes": lantern_meshes,
+        "chochin_chest_con": chochin_con_chest,
+        "grip_cons": grip_cons,
     }
 
 
@@ -1836,74 +2439,127 @@ def apply_natural_face_anim(rig, frame_start=1, frame_end=48, talking=False, tex
             piv_browR.keyframe_insert("location", frame=f)
 
 
-def apply_natural_body_anim(rig, mode="run", frame_start=1, frame_end=48, on_twos=True):
-    """Gerak jalan/lari/glide biomekanis (clavicle follow, zero foot sliding, on-twos 12fps default)."""
-    root = rig["root"]
-    base_root = root.location.copy()
-    piv_torso, piv_head = rig["piv_torso"], rig["piv_head"]
-    shL, shR = rig["piv_armUpperL"], rig["piv_armUpperR"]
-    base_shL, base_shR = shL.location.copy(), shR.location.copy()
-    pose_info = get_pose_data(rig["cfg"]["pose"], rig["cfg"]["handprop"], rig["cfg"].get("bodyWidth", 0.82))
+def set_pose_bone_world_pos(arm_obj, bone_name, world_pos):
+    """Set IK/target PoseBone location so its head sits at exact world_pos (respecting rest orientation)."""
+    pb = arm_obj.pose.bones[bone_name]
+    local_arm_target = arm_obj.matrix_world.inverted() @ Vector(world_pos)
+    rest_head = pb.bone.matrix_local.translation
+    pb.location = pb.bone.matrix_local.to_3x3().inverted() @ (local_arm_target - rest_head)
 
-    fps, L1, L2, HIP_Z, ANKLE_H = 24.0, 0.280, 0.270, 0.592, 0.042
-    fk_foot_z = lambda hrx, krx: HIP_Z - L1 * math.cos(hrx) - L2 * math.cos(hrx + krx) - ANKLE_H
+
+def set_armature_bezier_fcurves(arm_obj):
+    """Ensure every F-Curve on character armature uses BEZIER (Ease-In / Ease-Out), NEVER LINEAR."""
+    if not arm_obj or not arm_obj.animation_data or not arm_obj.animation_data.action:
+        return
+    for fc in arm_obj.animation_data.action.fcurves:
+        for kp in fc.keyframe_points:
+            if kp.interpolation == "LINEAR" or kp.interpolation == "CONSTANT":
+                kp.interpolation = "BEZIER"
+                kp.handle_left_type = "AUTO_CLAMPED"
+                kp.handle_right_type = "AUTO_CLAMPED"
+
+
+def clamp_meshes_world_min_z(root_obj, mesh_objs, floor_z):
+    """Compute world_min_z of evaluated meshes and shift root_obj upward if below floor_z."""
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    min_z = 1e9
+    for o in mesh_objs:
+        eo = o.evaluated_get(dg)
+        mw = eo.matrix_world
+        for v in eo.data.vertices:
+            wz = (mw @ Vector(v.co)).z
+            if wz < min_z:
+                min_z = wz
+    if min_z < floor_z:
+        root_obj.location.z += (floor_z - min_z)
+        bpy.context.view_layer.update()
+    return max(min_z, floor_z)
+
+
+def bind_ik_hands_to_world_target(rig, target_L, target_R=None, con_name="Rope_Grip", fade_in=None):
+    """Attach IK_Hand.L/.R via CHILD_OF to target_L/R (<0.001 m lock) with optional influence keyframing."""
+    if target_R is None:
+        target_R = target_L
+    arm_obj = rig["armature"]
+    pb = arm_obj.pose.bones
+    cons = {}
+    for s, tgt in [("L", target_L), ("R", target_R)]:
+        bname = f"IK_Hand.{s}"
+        # Mute Chochin constraints if present so rope grip takes clean ownership
+        for cname_old in list(pb[bname].constraints.keys()):
+            if cname_old.startswith("Grip_Chochin"):
+                pb[bname].constraints[cname_old].influence = 0.0
+        c = pb[bname].constraints.get(f"{con_name}_{s}") or pb[bname].constraints.new("CHILD_OF")
+        c.name = f"{con_name}_{s}"
+        c.target = tgt
+        c.inverse_matrix = pb[bname].bone.matrix_local.inverted()
+        pb[bname].location = (0.0, 0.0, 0.0)
+        pb[bname].rotation_euler = (0.0, 0.0, 0.0)
+        if fade_in is not None:
+            f0, f1 = fade_in
+            c.influence = 0.0
+            c.keyframe_insert("influence", frame=f0)
+            c.influence = 1.0
+            c.keyframe_insert("influence", frame=f1)
+        else:
+            c.influence = 1.0
+        cons[s] = c
+    bpy.context.view_layer.update()
+    return cons
+
+
+def apply_natural_body_anim(rig, mode="run", frame_start=1, frame_end=48, on_twos=False):
+    """Organic 4-phase Armature walk/run cycle with BEZIER curves, 3-5% Pelvis bounce, ±6 deg Chest counter-rotation, Foot Roll & head follow-through."""
+    arm_obj = rig["armature"]
+    pb = arm_obj.pose.bones
+    hs = rig.get("h_scale", 1.0)
     is_run = (mode == "run")
-    step = 2 if on_twos else 1
+    fps = 24.0
+    step = 2 if is_run else 3
+    leg_len = 0.55 * hs
+    bounce_amp = (0.048 if is_run else 0.036) * leg_len
 
     for f in range(frame_start, frame_end + 1, step):
         t = (f - frame_start) / fps
-        wL = t * (7.8 if is_run else 5.0)
-        wR = wL + math.pi
+        ph = t * (8.2 if is_run else 5.4)
 
-        def _leg(ph, sg):
-            hrx = (-0.60 * math.sin(ph) + 0.08) if is_run else (-0.36 * math.sin(ph) + 0.04)
-            swk = max(0.0, math.cos(ph - (0.45 if is_run else 0.35))) ** (1.25 if is_run else 1.40)
-            chk = max(0.0, math.sin(ph - 0.55)) ** 2.0
-            krx = (0.12 + 1.12 * swk + 0.20 * chk) if is_run else (0.06 + 0.74 * swk + 0.14 * chk)
-            frx = max(-0.32, min(0.44, -(hrx + krx) * 0.78 - 0.20 * (max(0.0, math.sin(ph)) ** 2.2)))
-            return (hrx, 0.0, sg * 0.025), (krx, 0.0, 0.0), (frx, 0.0, 0.0)
+        # Pelvis 3-5% bounce (local Y = world +Z!) + lateral shift (local X)
+        pelv_z = -bounce_amp * (0.5 - 0.5 * math.cos(2.0 * ph)) + (0.015 * hs * max(0.0, math.sin(2.0 * ph - 0.8)) if is_run else 0.0)
+        pelv_x = (0.016 if is_run else 0.012) * hs * math.sin(ph)
+        pb["Pelvis"].location = (pelv_x, pelv_z, 0.0)
+        pb["Pelvis"].rotation_euler = (0.0, 0.045 * math.sin(ph), 0.025 * math.sin(ph))
+        pb["Pelvis"].keyframe_insert("location", frame=f)
+        pb["Pelvis"].keyframe_insert("rotation_euler", frame=f)
 
-        luL, llL, ftL = _leg(wL, -1)
-        luR, llR, ftR = _leg(wR, 1)
-        fl = (0.028 * max(0.0, math.sin(2 * wL - 0.8))) if is_run else 0.0
-        rz = -min(fk_foot_z(luL[0], llL[0]), fk_foot_z(luR[0], llR[0])) + fl
-        rx = (0.016 if is_run else 0.012) * math.sin(wL)
+        # Chest ±6 deg vertical yaw counter-rotation (local Y = world +Z!) + forward lean (local X) + tilt (local Z)
+        pb["Spine_1"].rotation_euler = (0.05 if is_run else 0.02, -0.052 * math.sin(ph), 0.015 * math.sin(ph))
+        pb["Spine_2"].rotation_euler = (0.06 if is_run else 0.025, -0.052 * math.sin(ph), 0.015 * math.sin(ph))
+        pb["Chest"].rotation_euler = (0.02, math.radians(-6.0 if not is_run else -8.0) * math.sin(ph), 0.018 * math.sin(ph))
+        for bname in ("Spine_1", "Spine_2", "Chest"):
+            pb[bname].keyframe_insert("rotation_euler", frame=f)
 
-        root.location = base_root + Vector((rx, 0.0, rz * root.scale.z))
-        root.keyframe_insert("location", frame=f)
-        piv_torso.rotation_euler = (0.13 if is_run else 0.055, 0.036 * math.sin(wL), (-0.12 if is_run else -0.08) * math.sin(wL))
-        piv_torso.keyframe_insert("rotation_euler", frame=f)
-        piv_head.rotation_euler = (-0.06 if is_run else -0.028 * abs(math.sin(wL)), 0.025 * math.cos(wL), (0.07 if is_run else 0.05) * math.sin(wL))
-        piv_head.keyframe_insert("rotation_euler", frame=f)
+        # Head follow-through (~2-3 frames lagging behind chest)
+        ph_lag = ph - 0.55
+        pb["Head"].rotation_euler = (-0.04 if is_run else -0.02, 0.045 * math.sin(ph_lag), 0.02 * math.cos(ph_lag))
+        pb["Head"].keyframe_insert("rotation_euler", frame=f)
 
-        rig["piv_legUpperL"].rotation_euler = luL; rig["piv_legLowerL"].rotation_euler = llL; rig["piv_footL"].rotation_euler = ftL
-        rig["piv_legUpperR"].rotation_euler = luR; rig["piv_legLowerR"].rotation_euler = llR; rig["piv_footR"].rotation_euler = ftR
-        for p in (rig["piv_legUpperL"], rig["piv_legLowerL"], rig["piv_footL"], rig["piv_legUpperR"], rig["piv_legLowerR"], rig["piv_footR"]):
-            p.keyframe_insert("rotation_euler", frame=f)
+        # 4-phase IK Foot Roll + step lift (strictly world_min_z >= floor_z)
+        for side_idx, s in enumerate(["L", "R"]):
+            p_leg = ph + (0.0 if side_idx == 0 else math.pi)
+            y_sw = (-0.18 if is_run else -0.12) * hs * math.sin(p_leg)
+            lift = (0.11 if is_run else 0.065) * hs * max(0.0, -math.cos(p_leg)) ** 1.15
+            pb[f"IK_Foot.{s}"].location = (0.0, -y_sw, lift)
+            # Heel-strike lifts toe (+X around heel_piv in -X bone axis); Push-off lifts heel (-X around ball_piv)
+            heel_x =  math.radians(14.0) * max(0.0, -math.sin(p_leg + 0.4))
+            roll_x = -math.radians(22.0) * max(0.0,  math.sin(p_leg - 0.6))
+            pb[f"Foot_Heel.{s}"].rotation_euler = (heel_x, 0.0, 0.0)
+            pb[f"Foot_Roll.{s}"].rotation_euler = (roll_x, 0.0, 0.0)
+            pb[f"IK_Foot.{s}"].keyframe_insert("location", frame=f)
+            pb[f"Foot_Heel.{s}"].keyframe_insert("rotation_euler", frame=f)
+            pb[f"Foot_Roll.{s}"].keyframe_insert("rotation_euler", frame=f)
 
-        def _arm(ph, closed, sg):
-            phO = ph + math.pi; sw = math.sin(phO)
-            if closed:
-                return (sw * 0.05, -sg * 0.02, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), Vector((0.0, 0.0, 0.004 * max(0.0, sw)))
-            urx = (-0.52 if is_run else -0.32) * sw
-            el = (-0.70 - 0.30 * (max(0.0, sw + 0.3) ** 1.2)) if is_run else (-0.12 - 0.38 * (max(0.0, math.sin(phO + 0.35)) ** 1.3))
-            return (urx, -sg * 0.03, 0.0), (min(0.0, el), 0.0, 0.0), (-0.10 * math.cos(phO), 0.0, 0.0), Vector((0.0, -0.008 * sw, 0.006 * max(0.0, sw)))
-
-        auL, alL, hL, cL = _arm(wL, pose_info["closedL"], -1)
-        auR, alR, hR, cR = _arm(wR, pose_info["closedR"], 1)
-        shL.location = base_shL + cL; shL.keyframe_insert("location", frame=f)
-        shR.location = base_shR + cR; shR.keyframe_insert("location", frame=f)
-        shL.rotation_euler = auL; rig["piv_armLowerL"].rotation_euler = alL; rig["piv_handL"].rotation_euler = hL
-        shR.rotation_euler = auR; rig["piv_armLowerR"].rotation_euler = alR; rig["piv_handR"].rotation_euler = hR
-        for p in (shL, rig["piv_armLowerL"], rig["piv_handL"], shR, rig["piv_armLowerR"], rig["piv_handR"]):
-            p.keyframe_insert("rotation_euler", frame=f)
-
-    interp_mode = "CONSTANT" if on_twos else "BEZIER"
-    for obj in [root, piv_torso, piv_head, shL, rig["piv_armLowerL"], rig["piv_handL"], shR, rig["piv_armLowerR"], rig["piv_handR"], rig["piv_legUpperL"], rig["piv_legLowerL"], rig["piv_footL"], rig["piv_legUpperR"], rig["piv_legLowerR"], rig["piv_footR"]]:
-        if obj.animation_data and obj.animation_data.action:
-            for fc in obj.animation_data.action.fcurves:
-                for kp in fc.keyframe_points:
-                    kp.interpolation = interp_mode
+    set_armature_bezier_fcurves(arm_obj)
 
 
 # ====================================================================
@@ -1932,6 +2588,8 @@ def setup_4layer_3d_compositor(scene, env_collections=None, composite_env_pass=F
     for vl in list(scene.view_layers):
         if vl.name not in keep_names:
             scene.view_layers.remove(vl)
+    for vl in (vl_body, vl_out, vl_limbs, vl_head):
+        vl.use_pass_z = True
 
     def set_flags(vl, cname, ex=False, ho=False, ind=False):
         def _apply(lc):
@@ -1951,15 +2609,16 @@ def setup_4layer_3d_compositor(scene, env_collections=None, composite_env_pass=F
         set_flags(vl_body, c, False, False, False)
     for c in ["Col_Back_Props", "Col_Limbs_And_Props", "Col_Head"]:
         set_flags(vl_body, c, False, False, True)
-    for c in ["Col_Torso_Outline", "Col_Torso_Holdout", "Col_Torso_Outline_Holdout"]:
+    for c in ["Col_Torso_Outline", "Col_Torso_Holdout", "Col_Torso_Outline_Holdout", "GP_Outline_Targets"]:
         set_flags(vl_body, c, True, False, False)
 
     for c in ["Col_Rig_And_Lights", "Col_Torso_Outline"]:
         set_flags(vl_out, c, False, False)
+    set_flags(vl_out, "Col_Body_And_Floor", False, True)
     set_flags(vl_out, "Col_Torso_Holdout", False, True)
     for c in env_names:
         set_flags(vl_out, c, False, True)
-    for c in ["Col_Body_And_Floor", "Col_Torso_Outline_Holdout", "Col_Back_Props", "Col_Limbs_And_Props", "Col_Head"]:
+    for c in ["Col_Torso_Outline_Holdout", "Col_Back_Props", "Col_Limbs_And_Props", "Col_Head", "GP_Outline_Targets"]:
         set_flags(vl_out, c, True, False)
 
     for c in ["Col_Rig_And_Lights", "Col_Back_Props", "Col_Limbs_And_Props"]:
@@ -1968,7 +2627,7 @@ def setup_4layer_3d_compositor(scene, env_collections=None, composite_env_pass=F
     set_flags(vl_limbs, "Col_Torso_Outline_Holdout", False, True)
     for c in env_names:
         set_flags(vl_limbs, c, False, True)
-    for c in ["Col_Body_And_Floor", "Col_Torso_Outline", "Col_Head"]:
+    for c in ["Col_Body_And_Floor", "Col_Torso_Outline", "Col_Head", "GP_Outline_Targets"]:
         set_flags(vl_limbs, c, True, False)
 
     for c in ["Col_Rig_And_Lights", "Col_Head"]:
@@ -1977,7 +2636,7 @@ def setup_4layer_3d_compositor(scene, env_collections=None, composite_env_pass=F
     set_flags(vl_head, "Col_Back_Props", False, True)
     for c in env_names:
         set_flags(vl_head, c, False, True)
-    for c in ["Col_Body_And_Floor", "Col_Torso_Outline", "Col_Torso_Holdout", "Col_Torso_Outline_Holdout"]:
+    for c in ["Col_Body_And_Floor", "Col_Torso_Outline", "Col_Torso_Holdout", "Col_Torso_Outline_Holdout", "GP_Outline_Targets"]:
         set_flags(vl_head, c, True, False)
 
     scene.use_nodes = True
